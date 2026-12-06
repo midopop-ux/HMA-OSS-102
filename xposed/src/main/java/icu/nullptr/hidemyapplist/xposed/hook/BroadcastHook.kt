@@ -11,12 +11,12 @@ import icu.nullptr.hidemyapplist.xposed.XposedCompat
 import icu.nullptr.hidemyapplist.xposed.XposedCompat.Unhook
 import icu.nullptr.hidemyapplist.xposed.XposedConstants.ACTION_USB_STATE
 import icu.nullptr.hidemyapplist.xposed.XposedConstants.ACTIVITY_MANAGER_SERVICE_CLASS
+import icu.nullptr.hidemyapplist.xposed.XposedConstants.BROADCAST_CONTROLLER_CLASS
 import icu.nullptr.hidemyapplist.xposed.XposedConstants.BROADCAST_PROCESS_QUEUE_CLASS
 import icu.nullptr.hidemyapplist.xposed.XposedConstants.BROADCAST_QUEUE_CLASS
 import icu.nullptr.hidemyapplist.xposed.XposedConstants.BROADCAST_QUEUE_IMPL_CLASS
 import icu.nullptr.hidemyapplist.xposed.XposedConstants.USB_FUNCTION_ADB
 import icu.nullptr.hidemyapplist.xposed.hookBefore
-import org.frknkrc44.hma_oss.common.BuildConfig
 import java.lang.reflect.Field
 import java.util.concurrent.ConcurrentHashMap
 
@@ -52,44 +52,61 @@ class BroadcastHook(private val service: HMAService) : IFrameworkHook {
     override fun load() {
         logI(TAG) { "Load hook" }
 
-        // 1. Hook Broadcast Queue
-        val targetClassNames = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
-            listOf(BROADCAST_PROCESS_QUEUE_CLASS)
-        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            listOf(BROADCAST_QUEUE_IMPL_CLASS, BROADCAST_QUEUE_CLASS)
-        } else {
-            listOf(BROADCAST_QUEUE_CLASS)
-        }
-
-        val methodNames = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
-            listOf("enqueueOutgoingBroadcast", "enqueueOrReplaceBroadcast")
-        } else {
-            listOf("enqueueParallelBroadcastLocked", "enqueueOrderedBroadcastLocked")
-        }
-
-        for (className in targetClassNames) {
-            val clazz = runCatching { XposedCompat.findClass(className) }.getOrNull() ?: continue
-            for (methodName in methodNames) {
-                runCatching {
-                    XposedCompat.findMethodOrNull(clazz) { name == methodName }?.let { method ->
-                        hookList += method.hookBefore { param ->
-                            handleEnqueueBroadcast(param)
+        // 1. Hook Modern Broadcast Queue (Android 14+)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            val processQueueClass = runCatching {
+                XposedCompat.findClass(BROADCAST_PROCESS_QUEUE_CLASS)
+            }.getOrNull()
+            if (processQueueClass != null) {
+                for (methodName in listOf("enqueueOutgoingBroadcast", "enqueueOrReplaceBroadcast")) {
+                    runCatching {
+                        XposedCompat.findMethods(processQueueClass) {
+                            name == methodName
+                        }.forEach { method ->
+                            hookList += method.hookBefore { param ->
+                                handleEnqueueBroadcast(param)
+                            }
                         }
                     }
                 }
             }
         }
 
-        // 2. Hook broadcastIntentLocked for USB state
-        runCatching {
-            val amsClass = XposedCompat.findClass(ACTIVITY_MANAGER_SERVICE_CLASS)
-            for (m in amsClass.declaredMethods) {
-                if (m.name == "broadcastIntentLocked") {
-                    hookList += m.hookBefore { param ->
-                        for (arg in param.args) {
-                            if (arg is Intent) {
-                                changeUsbStateBroadcast(arg)
-                                break
+        // 2. Hook Legacy Broadcast Queue (Android 14 and below)
+        if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            val legacyClasses = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                listOf(BROADCAST_QUEUE_IMPL_CLASS, BROADCAST_QUEUE_CLASS)
+            } else {
+                listOf(BROADCAST_QUEUE_CLASS)
+            }
+            for (className in legacyClasses) {
+                val clazz = runCatching { XposedCompat.findClass(className) }.getOrNull() ?: continue
+                for (methodName in listOf("enqueueParallelBroadcastLocked", "enqueueOrderedBroadcastLocked")) {
+                    runCatching {
+                        XposedCompat.findMethods(clazz) {
+                            name == methodName
+                        }.forEach { method ->
+                            hookList += method.hookBefore { param ->
+                                handleEnqueueBroadcast(param)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. Hook broadcastIntentLocked for USB state (BroadcastController on 15+, AMS on 14 and below)
+        for (className in listOf(BROADCAST_CONTROLLER_CLASS, ACTIVITY_MANAGER_SERVICE_CLASS)) {
+            val clazz = runCatching { XposedCompat.findClass(className) }.getOrNull() ?: continue
+            runCatching {
+                for (m in clazz.declaredMethods) {
+                    if (m.name == "broadcastIntentLocked") {
+                        hookList += m.hookBefore { param ->
+                            for (arg in param.args) {
+                                if (arg is Intent) {
+                                    changeUsbStateBroadcast(arg)
+                                    break
+                                }
                             }
                         }
                     }
@@ -114,8 +131,7 @@ class BroadcastHook(private val service: HMAService) : IFrameworkHook {
         val targetApp = component?.packageName ?: intentObj?.`package` ?: return
 
         if (service.shouldHideActivityLaunch(caller, targetApp)) {
-            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM &&
-                param.method.name == "enqueueOrderedBroadcastLocked") {
+            if (param.method.name == "enqueueOrderedBroadcastLocked") {
                 // ignore the broadcasts for replacement if they have no receivers
                 val receivers = runCatching {
                     fields.receivers?.get(record) as? List<*>
@@ -127,7 +143,7 @@ class BroadcastHook(private val service: HMAService) : IFrameworkHook {
 
             intentObj?.apply {
                 this.component = null
-                this.`package` = "${BuildConfig.APP_PACKAGE_NAME}.${generateRandomHex(4)}"
+                this.`package` = "com.invalid.${generateRandomHex(8)}"
             }
             service.increaseALFilterCount(caller)
         }

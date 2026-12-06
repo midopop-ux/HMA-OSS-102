@@ -20,6 +20,7 @@ object XposedConstants {
     const val BROADCAST_QUEUE_CLASS = "com.android.server.am.BroadcastQueue"
     const val BROADCAST_QUEUE_IMPL_CLASS = "com.android.server.am.BroadcastQueueImpl"
     const val BROADCAST_PROCESS_QUEUE_CLASS = "com.android.server.am.BroadcastProcessQueue"
+    const val BROADCAST_CONTROLLER_CLASS = "com.android.server.am.BroadcastController"
     const val ACTIVITY_MANAGER_SERVICE_CLASS = "com.android.server.am.ActivityManagerService"
     const val ACTION_USB_STATE = "android.hardware.usb.action.USB_STATE"
     const val USB_FUNCTION_ADB = "adb"

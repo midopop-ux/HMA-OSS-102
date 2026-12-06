@@ -19,6 +19,8 @@ import java.util.zip.ZipFile
 class AppPresets private constructor() {
     private val presetList = mutableListOf<BasePreset>()
 
+    private val presetLock = Any()
+
     private val manifestDataCache = mutableMapOf<String, String>()
 
     var loggerFunction: ((Int, String) -> Unit)? = null
@@ -27,7 +29,7 @@ class AppPresets private constructor() {
         val instance by lazy { AppPresets() }
     }
 
-    fun readManifest(packageName: String, zipFile: ZipFile): String {
+    fun readManifest(packageName: String, zipFile: ZipFile): String = synchronized(presetLock) {
         // Run gc immediately if runs out of free memory
         if (Runtime.getRuntime().freeMemory() < 2048000) {
             manifestDataCache.clear()
@@ -49,7 +51,7 @@ class AppPresets private constructor() {
             loggerFunction?.invoke(Log.VERBOSE, "@readManifest returning cache for $packageName")
         }
 
-        return cache
+        return@synchronized cache
     }
 
     val presetNames by lazy { presetList.map { it.name }.toTypedArray() }
@@ -57,111 +59,121 @@ class AppPresets private constructor() {
     fun containsPackage(presetName: String, packageName: String) = getPresetByName(presetName)?.containsPackage(packageName) ?: false
 
     fun loadFromCache(presetCache: PresetCache) {
-        RiskyPackageUtils.replaceIgnoredList(presetCache.riskyPackageCache)
-        presetList.forEach { preset ->
-            preset.replacePackageList(presetCache.cache[preset.name].orEmpty())
+        synchronized(presetLock) {
+            RiskyPackageUtils.replaceIgnoredList(presetCache.riskyPackageCache)
+            presetList.forEach { preset ->
+                preset.replacePackageList(presetCache.cache[preset.name].orEmpty())
+            }
+            manifestDataCache.clear()
         }
-        manifestDataCache.clear()
     }
 
     fun exportCache(appSignatures: Set<String>, appVersionCode: Int): PresetCache {
-        val map = mutableMapOf<String, MutableList<String>>()
-        presetList.forEach { preset ->
-            map[preset.name] = preset.packageNames.toMutableList()
+        return synchronized(presetLock) {
+            val map = mutableMapOf<String, MutableList<String>>()
+            presetList.forEach { preset ->
+                map[preset.name] = preset.packageNames.toMutableList()
+            }
+            PresetCache(
+                appVersionCode = appVersionCode,
+                cache = map,
+                riskyPackageCache = ignoredForRiskyPackagesList.toMutableSet(),
+                allAppsList = appSignatures.toMutableSet(),
+            )
         }
-        return PresetCache(
-            appVersionCode = appVersionCode,
-            cache = map,
-            riskyPackageCache = ignoredForRiskyPackagesList.toMutableSet(),
-            allAppsList = appSignatures.toMutableSet(),
-        )
     }
 
     fun reloadPresets(appsList: List<ApplicationInfo>) {
-        ignoredForRiskyPackagesList.clear()
-        presetList.forEach { it.clearPackageList() }
+        synchronized(presetLock) {
+            ignoredForRiskyPackagesList.clear()
+            presetList.forEach { it.clearPackageList() }
 
-        for (appInfo in appsList) {
-            when (appInfo.packageName) {
-                "android" -> continue
-            }
-
-            runCatching {
-                tryToAddIntoGMSConnectionList(appInfo, appInfo.packageName) {
-                    loggerFunction?.invoke(Log.DEBUG, it)
+            for (appInfo in appsList) {
+                when (appInfo.packageName) {
+                    "android" -> continue
                 }
-            }.onFailure { fail ->
-                loggerFunction?.invoke(Log.ERROR, fail.toString())
-            }
 
-            presetList.forEach {
                 runCatching {
-                    it.addPackageInfoPreset(appInfo)
+                    tryToAddIntoGMSConnectionList(appInfo, appInfo.packageName) {
+                        loggerFunction?.invoke(Log.DEBUG, it)
+                    }
                 }.onFailure { fail ->
                     loggerFunction?.invoke(Log.ERROR, fail.toString())
                 }
-            }
-        }
 
-        presetList.forEach { loggerFunction?.invoke(Log.DEBUG, it.toString()) }
-
-        manifestDataCache.clear()
-    }
-
-    fun handlePackageAdded(pms: IPackageManager, packageName: String) {
-        if (presetList.any { it.containsPackage(packageName) }) {
-            return
-        }
-
-        var appInfo: ApplicationInfo? = null
-        var addedInAList = false
-
-        presetList.forEach {
-            if (!it.containsPackage(packageName)) {
-                if (appInfo == null)
-                    appInfo = getPackageInfoCompat(pms, packageName, 0, 0)?.applicationInfo
-
-                if (appInfo != null) {
+                presetList.forEach {
                     runCatching {
-                        if (it.addPackageInfoPreset(appInfo!!)) {
-                            loggerFunction?.invoke(Log.DEBUG, "Package $packageName added into ${it.name}!")
-                            addedInAList = true
-                        }
+                        it.addPackageInfoPreset(appInfo)
                     }.onFailure { fail ->
                         loggerFunction?.invoke(Log.ERROR, fail.toString())
                     }
                 }
             }
+
+            presetList.forEach { loggerFunction?.invoke(Log.DEBUG, it.toString()) }
+
+            manifestDataCache.clear()
         }
+    }
 
-        if (appInfo == null)
-            appInfo = getPackageInfoCompat(pms, packageName, 0, 0)?.applicationInfo
+    fun handlePackageAdded(pms: IPackageManager, packageName: String, userId: Int = 0) {
+        synchronized(presetLock) {
+            if (presetList.any { it.containsPackage(packageName) }) {
+                return
+            }
 
-        if (appInfo != null)
-            addedInAList = tryToAddIntoGMSConnectionList(appInfo, packageName) {
-                loggerFunction?.invoke(Log.DEBUG, it)
-            } || addedInAList
+            var appInfo: ApplicationInfo? = null
+            var addedInAList = false
 
-        if (addedInAList)
-            loggerFunction?.invoke(Log.DEBUG, "Package add event handled for $packageName!")
+            presetList.forEach {
+                if (!it.containsPackage(packageName)) {
+                    if (appInfo == null)
+                        appInfo = getPackageInfoCompat(pms, packageName, 0, userId)?.applicationInfo
 
-        manifestDataCache.clear()
+                    if (appInfo != null) {
+                        runCatching {
+                            if (it.addPackageInfoPreset(appInfo!!)) {
+                                loggerFunction?.invoke(Log.DEBUG, "Package $packageName added into ${it.name}!")
+                                addedInAList = true
+                            }
+                        }.onFailure { fail ->
+                            loggerFunction?.invoke(Log.ERROR, fail.toString())
+                        }
+                    }
+                }
+            }
+
+            if (appInfo == null)
+                appInfo = getPackageInfoCompat(pms, packageName, 0, userId)?.applicationInfo
+
+            if (appInfo != null)
+                addedInAList = tryToAddIntoGMSConnectionList(appInfo, packageName) {
+                    loggerFunction?.invoke(Log.DEBUG, it)
+                } || addedInAList
+
+            if (addedInAList)
+                loggerFunction?.invoke(Log.DEBUG, "Package add event handled for $packageName!")
+
+            manifestDataCache.clear()
+        }
     }
 
     fun handlePackageRemoved(packageName: String) {
-        var itWasInAList = false
+        synchronized(presetLock) {
+            var itWasInAList = false
 
-        presetList.forEach {
-            if (it.removePackageFromPreset(packageName)) {
-                itWasInAList = true
+            presetList.forEach {
+                if (it.removePackageFromPreset(packageName)) {
+                    itWasInAList = true
+                }
             }
+
+            if (ignoredForRiskyPackagesList.remove(packageName))
+                itWasInAList = true
+
+            if (itWasInAList)
+                loggerFunction?.invoke(Log.DEBUG, "Package remove event handled for $packageName!")
         }
-
-        if (ignoredForRiskyPackagesList.remove(packageName))
-            itWasInAList = true
-
-        if (itWasInAList)
-            loggerFunction?.invoke(Log.DEBUG, "Package remove event handled for $packageName!")
     }
 
     init {

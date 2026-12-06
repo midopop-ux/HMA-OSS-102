@@ -80,6 +80,7 @@ class HMAService(val pms: IPackageManager, val pmn: Any?) : IHMAService.Stub() {
 
     private val configLock = Any()
     private val loggerLock = Any()
+    private val presetSyncLock = Any()
     val systemApps = mutableSetOf<String>()
     private val frameworkHooks = mutableSetOf<IFrameworkHook>()
     val executor: ExecutorService = Executors.newSingleThreadExecutor()
@@ -534,9 +535,11 @@ class HMAService(val pms: IPackageManager, val pmn: Any?) : IHMAService.Stub() {
                     if (replacing) {
                         handlePackageRemoved(packageName)
                     }
-                    handlePackageAdded(pms, packageName)
-                    refreshPackageSignature(packageName)
-                    writePresetCacheAsync()
+                    val uid = extras?.getInt(Intent.EXTRA_UID, -1) ?: -1
+                    val userId = if (uid >= 0) uid / 100000 else 0
+                    handlePackageAdded(pms, packageName, userId)
+                    val snapshot = refreshPackageSignature(packageName)
+                    writePresetCacheAsync(snapshot)
                 }
                 Intent.ACTION_PACKAGE_REMOVED -> {
                     // ignore package updates
@@ -545,21 +548,26 @@ class HMAService(val pms: IPackageManager, val pmn: Any?) : IHMAService.Stub() {
                     }
 
                     handlePackageRemoved(packageName)
-                    refreshPackageSignature(packageName)
-                    writePresetCacheAsync()
+                    val snapshot = refreshPackageSignature(packageName)
+                    writePresetCacheAsync(snapshot)
                 }
             }
         }
     }
 
-    private fun refreshPackageSignature(packageName: String) {
-        cachedAppSignatures.removeAll { it.startsWith("$packageName@") }
+    private fun refreshPackageSignature(packageName: String): Set<String> {
+        val updated = mutableSetOf<String>()
         binderLocalScope {
             UserManagerApis.getUserIdsNoThrow().forEach { id ->
                 getPackageInfoCompat(pms, packageName, 0L, id)?.applicationInfo?.let {
-                    cachedAppSignatures.add(buildAppSignature(it))
+                    updated.add(buildAppSignature(it))
                 }
             }
+        }
+        return synchronized(presetSyncLock) {
+            cachedAppSignatures.removeAll { it.startsWith("$packageName@") }
+            cachedAppSignatures.addAll(updated)
+            cachedAppSignatures.toSet()
         }
     }
 
@@ -627,20 +635,30 @@ class HMAService(val pms: IPackageManager, val pmn: Any?) : IHMAService.Stub() {
             }
         }
         val signatures = apps.mapTo(mutableSetOf()) { buildAppSignature(it) }
-        cachedAppSignatures.clear()
-        cachedAppSignatures.addAll(signatures)
+        synchronized(presetSyncLock) {
+            cachedAppSignatures.clear()
+            cachedAppSignatures.addAll(signatures)
+        }
         return apps to signatures
     }
 
     private fun buildAppSignature(appInfo: ApplicationInfo): String =
         "${appInfo.packageName}@${appInfo.sourceDir.orEmpty()}"
 
-    private fun writePresetCacheAsync(signaturesSnapshot: Set<String> = cachedAppSignatures.toSet()) {
+    private fun writePresetCacheAsync(
+        signaturesSnapshot: Set<String> = synchronized(presetSyncLock) { cachedAppSignatures.toSet() }
+    ) {
         if (signaturesSnapshot.isEmpty()) return
         executor.execute {
             runCatching {
                 val data = AppPresets.instance.exportCache(signaturesSnapshot, BuildConfig.APP_VERSION_CODE)
-                presetCacheFile.writeText(data.toString())
+                val payload = data.toString()
+                val tmpFile = File(presetCacheFile.parentFile, "${presetCacheFile.name}.tmp")
+                tmpFile.writeText(payload)
+                if (!tmpFile.renameTo(presetCacheFile)) {
+                    presetCacheFile.writeText(payload)
+                    tmpFile.delete()
+                }
             }.onFailure { e ->
                 logW(TAG, e) { "Failed to write preset_cache.json" }
             }

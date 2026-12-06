@@ -94,8 +94,7 @@ class BackupRestoreFragment : Fragment(R.layout.fragment_backup_restore) {
             } catch (cause: Throwable) {
                 showToast(R.string.home_import_file_damaged)
                 cause.printStackTrace()
-                navController.navigateUp()
-                onImportFailed(cause)
+                onImportFailed(cause, navigateUpOnDismiss = true)
             }
         }
 
@@ -109,6 +108,8 @@ class BackupRestoreFragment : Fragment(R.layout.fragment_backup_restore) {
                 if (isBackupMode) R.string.home_backup_config
                 else R.string.home_restore_config
             ),
+            navigationIcon = R.drawable.baseline_arrow_back_24,
+            navigationOnClick = { navController.navigateUp() },
             menuRes = R.menu.menu_backup_restore,
             onMenuOptionSelected = this@BackupRestoreFragment::onMenuOptionSelected
         )
@@ -364,18 +365,21 @@ class BackupRestoreFragment : Fragment(R.layout.fragment_backup_restore) {
         }
     }
 
-    private fun onImportFailed(cause: Throwable) {
+    private fun onImportFailed(cause: Throwable, navigateUpOnDismiss: Boolean = false) {
+        val finishIfNeeded = {
+            if (navigateUpOnDismiss && isAdded) navController.navigateUp()
+        }
         MaterialAlertDialogBuilder(requireContext())
             .setCancelable(false)
             .setTitle(R.string.home_import_failed)
             .setMessage(cause.message)
-            .setPositiveButton(android.R.string.ok, null)
+            .setPositiveButton(android.R.string.ok) { _, _ -> finishIfNeeded() }
             .setNegativeButton(R.string.show_crash_log) { _, _ ->
                 MaterialAlertDialogBuilder(requireActivity())
                     .setCancelable(false)
                     .setTitle(R.string.home_import_failed)
                     .setMessage(cause.stackTraceToString())
-                    .setPositiveButton(android.R.string.ok, null)
+                    .setPositiveButton(android.R.string.ok) { _, _ -> finishIfNeeded() }
                     .show()
             }
             .show()

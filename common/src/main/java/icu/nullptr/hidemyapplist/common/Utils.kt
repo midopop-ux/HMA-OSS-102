@@ -109,6 +109,7 @@ object Utils {
     val conflictedModules = arrayOf(
         "com.tsng.hidemyapplist",
         "com.google.android.hmal",
+        "org.frknkrc44.hma_oss",
     )
 
     val encoder = kotlinx.serialization.json.Json {

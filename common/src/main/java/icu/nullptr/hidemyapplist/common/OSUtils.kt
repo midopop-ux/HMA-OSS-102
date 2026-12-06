@@ -15,7 +15,7 @@ object OSUtils {
     )
 
     fun collectOSInfo(context: Context, serviceVersion: String?) = buildString {
-        append("HMA-OSS Log")
+        append("HMA-102 Log")
         append("\nApp version: ")
         append("${BuildConfig.APP_VERSION_NAME} (${BuildConfig.APP_VERSION_CODE})")
         append("\nService version: ")

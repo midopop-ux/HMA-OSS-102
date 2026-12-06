@@ -62,11 +62,11 @@ class PmsHookTarget33(service: HMAService) : PmsHookTargetBase(service) {
         }.hookBefore { param ->
             applyPackageHiding(
                 param.method.name,
-                { param.args[1] as Int? },
-                { getPackageNameFromPackageSettings(param.args[3]) },
+                { param.getArg(1) as Int? },
+                { getPackageNameFromPackageSettings(param.getArg(3)) },
                 {
                     Utils.binderLocalScope {
-                        getPackagesForUidMethod.invoke(param.args[0], it) as Array<String>?
+                        getPackagesForUidMethod.invoke(param.getArg(0), it) as Array<String>?
                     }
                 },
                 { param.result = true },

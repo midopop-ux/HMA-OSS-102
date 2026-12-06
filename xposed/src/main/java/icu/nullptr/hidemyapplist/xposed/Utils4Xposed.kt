@@ -3,13 +3,13 @@ package icu.nullptr.hidemyapplist.xposed
 import android.app.ActivityThread
 import android.os.Binder
 import android.os.Build
-import icu.nullptr.hidemyapplist.xposed.XposedCompat.findField
-import icu.nullptr.hidemyapplist.xposed.XposedHelpers.callMethod
 import icu.nullptr.hidemyapplist.common.Constants
 import icu.nullptr.hidemyapplist.common.Utils
+import java.lang.reflect.Field
+import java.util.concurrent.ConcurrentHashMap
 
 object Utils4Xposed {
-    private val packageNameAccessors = java.util.concurrent.ConcurrentHashMap<Class<*>, (Any) -> String?>()
+    private val packageNameAccessors = ConcurrentHashMap<Class<*>, (Any) -> String?>()
 
     fun getPackageNameFromPackageSettings(packageSettings: Any?): String? {
         if (packageSettings == null) return null
@@ -32,7 +32,7 @@ object Utils4Xposed {
         for (name in arrayOf("mName", "name")) {
             val field = runCatching {
                 var c: Class<*>? = clazz
-                var found: java.lang.reflect.Field? = null
+                var found: Field? = null
                 while (c != null && found == null) {
                     try {
                         found = c.getDeclaredField(name)

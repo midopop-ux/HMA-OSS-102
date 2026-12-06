@@ -2,7 +2,6 @@ package icu.nullptr.hidemyapplist.xposed
 
 import android.content.pm.IPackageManager
 import io.github.libxposed.api.XposedModule
-import io.github.libxposed.api.XposedModuleInterface
 import io.github.libxposed.api.XposedModuleInterface.ModuleLoadedParam
 import io.github.libxposed.api.XposedModuleInterface.PackageLoadedParam
 import io.github.libxposed.api.XposedModuleInterface.SystemServerStartingParam
@@ -49,11 +48,13 @@ class XposedEntry : XposedModule() {
             serviceManagerHook = XposedCompat.findMethod("android.os.ServiceManager", classLoader = classLoader) {
                 name == "addService"
             }.hookBefore { param ->
-                val name = param.args[0] as String
-                if (targetsLeft.contains(name)) {
+                val name = param.getArg(0) as? String ?: return@hookBefore
+                val readyServices = synchronized(targetsLeft) {
+                    if (targetsLeft.isEmpty()) return@synchronized null
+
                     when (name) {
-                        "package", "package_native" -> {
-                            targetStorage[name] = param.args[1]
+                        in targetsLeft -> {
+                            targetStorage[name] = param.getArg(1)
                             targetsLeft.remove(name)
                         }
                         else -> {
@@ -63,17 +64,24 @@ class XposedEntry : XposedModule() {
                             }
                         }
                     }
+
+                    if (targetsLeft.isEmpty()) {
+                        val pms = targetStorage["package"] as? IPackageManager
+                        val pmn = targetStorage["package_native"]
+                        targetStorage.clear()
+                        if (pms != null) pms to pmn else null
+                    } else {
+                        null
+                    }
                 }
 
-                if (targetsLeft.isEmpty()) {
+                if (readyServices != null) {
+                    val (pms, pmn) = readyServices
                     serviceManagerHook?.unhook()
-                    val pms = targetStorage["package"] as IPackageManager
-                    val pmn = targetStorage["package_native"]
                     logD(TAG) { "Got pms: $pms, $pmn" }
                     thread {
                         runCatching {
                             UserService.register(pms, pmn)
-                            targetStorage.clear()
                             logI(TAG) { "User service started" }
                         }.onFailure {
                             logE(TAG, it) { "System service crashed" }

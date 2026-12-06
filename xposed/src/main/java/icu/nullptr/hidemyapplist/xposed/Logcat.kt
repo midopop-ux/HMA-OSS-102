@@ -31,9 +31,9 @@ object Logcat {
         HMAService.instance?.apply {
             executor.execute {
                 addLog(parsedMsg)
-                println(parsedMsg)
+                println(level, parsedMsg)
             }
-        } ?: println(parsedMsg)
+        } ?: println(level, parsedMsg)
     }
 
     private fun parseLog(level: Int, tag: String, msg: String, cause: Throwable? = null) = buildString {
@@ -53,7 +53,7 @@ object Logcat {
     }
 
 
-    private fun println(msg: String) {
+    private fun println(level: Int, msg: String) {
         if (logdReady == null) {
             logdReady = SystemProperties.get("init.svc.logd") == "running"
         }
@@ -61,9 +61,9 @@ object Logcat {
         if (logdReady != true) return
 
         if (XposedCompat.isInitialized) {
-            XposedCompat.module.log(Log.INFO, "HMA", msg)
+            XposedCompat.module.log(level, "HMA", msg)
         } else {
-            Log.i("HMA", msg)
+            Log.println(level, "HMA", msg)
         }
     }
 }

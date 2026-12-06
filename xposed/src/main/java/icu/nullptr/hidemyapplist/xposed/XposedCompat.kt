@@ -31,12 +31,43 @@ object XposedCompat {
         }
     }
 
+    private val EMPTY_ARGS: Array<Any?> = emptyArray()
+
     class HookParam(
         val chain: XposedInterface.Chain,
         val method: Method,
-        val thisObject: Any?,
-        val args: Array<Any?>
+        val thisObject: Any?
     ) {
+        private var _args: Array<Any?>? = null
+        private var _origArgs: List<Any?>? = null
+
+        val args: Array<Any?>
+            get() {
+                var current = _args
+                if (current == null) {
+                    val orig = chain.args
+                    _origArgs = orig
+                    current = if (orig.isEmpty()) EMPTY_ARGS else orig.toTypedArray()
+                    _args = current
+                }
+                return current
+            }
+
+        fun getArg(index: Int): Any? =
+            if (_args != null) _args!![index] else chain.getArg(index)
+
+        internal fun getModifiedArgsOrNull(): Array<Any?>? {
+            val current = _args ?: return null
+            val orig = _origArgs ?: return null
+            if (current.isEmpty()) return null
+            for (i in orig.indices) {
+                if (current[i] !== orig[i]) {
+                    return current
+                }
+            }
+            return null
+        }
+
         var isResultSubstituted = false
             private set
 
@@ -88,6 +119,27 @@ object XposedCompat {
 
     fun findMethodOrNull(className: String, findSuper: Boolean = false, classLoader: ClassLoader? = null, predicate: Method.() -> Boolean): Method? {
         return runCatching { findMethod(className, findSuper, classLoader, predicate) }.getOrNull()
+    }
+
+    fun findMethods(clazz: Class<*>, findSuper: Boolean = false, predicate: Method.() -> Boolean): List<Method> {
+        val result = mutableListOf<Method>()
+        var current: Class<*>? = clazz
+        while (current != null) {
+            for (m in current.declaredMethods) {
+                if (predicate(m)) {
+                    m.isAccessible = true
+                    result.add(m)
+                }
+            }
+            if (!findSuper) break
+            current = current.superclass
+        }
+        return result
+    }
+
+    fun findMethods(className: String, findSuper: Boolean = false, classLoader: ClassLoader? = null, predicate: Method.() -> Boolean): List<Method> {
+        val clazz = findClass(className, classLoader)
+        return findMethods(clazz, findSuper, predicate)
     }
 
     fun findConstructor(clazz: Class<*>, predicate: Constructor<*>.() -> Boolean): Constructor<*> {
@@ -155,9 +207,7 @@ class CompatBeforeHooker(
 ) : XposedInterface.Hooker {
     @Throws(Throwable::class)
     override fun intercept(chain: XposedInterface.Chain): Any? {
-        val origArgs = chain.args
-        val argsCopy = origArgs.toTypedArray()
-        val param = XposedCompat.HookParam(chain, targetMethod, chain.thisObject, argsCopy)
+        val param = XposedCompat.HookParam(chain, targetMethod, chain.thisObject)
 
         callback(param)
 
@@ -167,15 +217,9 @@ class CompatBeforeHooker(
             return param.result
         }
 
-        var modified = false
-        for (i in origArgs.indices) {
-            if (argsCopy[i] !== origArgs[i]) {
-                modified = true
-                break
-            }
-        }
-        return if (modified) {
-            chain.proceed(argsCopy)
+        val modifiedArgs = param.getModifiedArgsOrNull()
+        return if (modifiedArgs != null) {
+            chain.proceed(modifiedArgs)
         } else {
             chain.proceed()
         }
@@ -188,9 +232,7 @@ class CompatAfterHooker(
 ) : XposedInterface.Hooker {
     @Throws(Throwable::class)
     override fun intercept(chain: XposedInterface.Chain): Any? {
-        val origArgs = chain.args
-        val argsCopy = origArgs.toTypedArray()
-        val param = XposedCompat.HookParam(chain, targetMethod, chain.thisObject, argsCopy)
+        val param = XposedCompat.HookParam(chain, targetMethod, chain.thisObject)
 
         var caughtThrowable: Throwable? = null
         try {

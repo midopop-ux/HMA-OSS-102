@@ -279,6 +279,7 @@
     <string name="backup_restore_items_count">%d items</string>
 
     <!-- Detection & Leak Test -->
+    <string name="detection_test_audit_subtitle">Protection &amp; config audit</string>
     <string name="detection_test_select_app">Select target app</string>
     <string name="detection_test_audit_all">Audit scoped apps</string>
     <string name="detection_test_open_app_settings">Configure app</string>
@@ -287,7 +288,11 @@
     <string name="detection_test_service_title">HMA System Service</string>
     <string name="detection_test_service_ok">Running (v%1$d) • %2$d requests filtered</string>
     <string name="detection_test_service_old">Running outdated service (v%d), reboot device</string>
+    <string name="detection_test_service_version_mismatch">Service (%1$s) differs from app (%2$s), reboot device</string>
     <string name="detection_test_service_off">Service inactive. Enable module &amp; System Framework in LSPosed.</string>
+    <string name="detection_test_hook_errors_title">Runtime Hook Logs</string>
+    <string name="detection_test_hook_errors_ok">No error entries found in current runtime log</string>
+    <string name="detection_test_hook_errors_found">%d error entry(ies) in runtime log — tap to inspect</string>
     <string name="detection_test_conflict_title">Conflicting Modules</string>
     <string name="detection_test_conflict_none">No conflicting HMA packages detected</string>
     <string name="detection_test_conflict_found">Conflicting package installed: %s</string>
@@ -325,5 +330,5 @@
     <string name="detection_test_no_scoped_apps">No apps enabled in HMA scope yet. Select any app above to simulate.</string>
     <string name="detection_test_all_scoped_summary">Audited %1$d scoped app(s): %2$d clean, %3$d with exposure or warnings</string>
     <string name="detection_test_app_exposure_item">%1$d exposed • %2$d hidden</string>
-    <string name="detection_test_hint_self">Note: Audits evaluate real HMA rules, presets, manifests and system state; native kernel syscall checks still require Kernel/Zygisk isolation.</string>
+    <string name="detection_test_hint_self">Note: This audit inspects configured HMA rules, presets, manifests, system state, and service logs rather than probing from inside another app; native syscall checks require Kernel/Zygisk isolation.</string>
 </resources>

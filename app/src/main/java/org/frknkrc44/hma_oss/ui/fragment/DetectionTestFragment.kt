@@ -19,6 +19,7 @@ import icu.nullptr.hidemyapplist.common.Constants
 import icu.nullptr.hidemyapplist.common.JsonConfig
 import icu.nullptr.hidemyapplist.common.SettingsPresets
 import icu.nullptr.hidemyapplist.common.Utils
+import icu.nullptr.hidemyapplist.common.isSystemApp
 import icu.nullptr.hidemyapplist.common.app_presets.DetectorAppsPreset
 import icu.nullptr.hidemyapplist.common.app_presets.RootAppsPreset
 import icu.nullptr.hidemyapplist.common.app_presets.SDhizukuAppsPreset
@@ -82,6 +83,7 @@ class DetectionTestFragment : Fragment(R.layout.fragment_detection_test) {
             setupToolbar(
                 toolbar = this,
                 title = getString(R.string.home_detection_test),
+                subtitle = getString(R.string.detection_test_audit_subtitle),
                 navigationIcon = R.drawable.baseline_arrow_back_24,
                 navigationOnClick = { navController.navigateUp() },
             )
@@ -156,16 +158,29 @@ class DetectionTestFragment : Fragment(R.layout.fragment_detection_test) {
     private fun runAudit() {
         if (!isAdded) return
         binding.btnConfigureApp.isVisible = selectedTargetApp != null && !auditAllMode
+        binding.loadingIndicator.visibility = View.VISIBLE
 
         val safeCtx: Context = hmaApp
         viewLifecycleOwner.lifecycleScope.launch {
-            val report = withContext(Dispatchers.Default) {
-                buildAuditReport(safeCtx)
+            try {
+                val report = withContext(Dispatchers.Default) {
+                    buildAuditReport(safeCtx)
+                }
+                if (!isAdded || view == null) return@launch
+                renderReport(report)
+            } finally {
+                if (isAdded && view != null) {
+                    binding.loadingIndicator.visibility = View.INVISIBLE
+                }
             }
-            if (!isAdded || view == null) return@launch
-            renderReport(report)
         }
     }
+
+    private data class EnvAudit(
+        val rows: List<AuditRow>,
+        val allEnvStatus: CheckStatus,
+        val criticalEnvStatus: CheckStatus,
+    )
 
     private suspend fun buildAuditReport(ctx: Context): AuditReport {
         val installedSet = PackageHelper.appList.first().toSet()
@@ -173,29 +188,41 @@ class DetectionTestFragment : Fragment(R.layout.fragment_detection_test) {
         val adbEnabled = runCatching {
             Settings.Global.getInt(ctx.contentResolver, Settings.Global.ADB_ENABLED, 0) != 0
         }.getOrDefault(false)
-        val envRows = buildEnvironmentAuditRows(ctx, installedSet, rawConfig, adbEnabled)
+        val envAudit = buildEnvironmentAuditRows(ctx, installedSet, rawConfig, adbEnabled)
 
         val presetPackages = loadPresetPackagesMap()
         val sensitivePackages = collectInstalledSensitiveApps(installedSet, presetPackages)
+        val sharedUidMap = buildSharedUidMap(installedSet)
 
         val currentTarget = selectedTargetApp
         val resultRows = mutableListOf<AuditRow>()
-        var overallStatus = envRows.fold(CheckStatus.PASS) { acc, row -> maxSeverity(acc, row.status) }
+        var overallStatus: CheckStatus
         val summaryTitle: String
         val summarySubtitle: String
 
         if (currentTarget != null && !auditAllMode) {
-            val targetAudit = auditSingleApp(ctx, currentTarget, rawConfig, presetPackages, sensitivePackages, installedSet, adbEnabled, collectDetails = true)
+            val targetAudit = auditSingleApp(
+                ctx,
+                currentTarget,
+                rawConfig,
+                presetPackages,
+                sensitivePackages,
+                sharedUidMap,
+                adbEnabled,
+                collectDetails = true,
+            )
             resultRows.addAll(targetAudit.rows)
-            overallStatus = maxSeverity(overallStatus, targetAudit.worstStatus)
+            overallStatus = maxSeverity(envAudit.criticalEnvStatus, targetAudit.worstStatus)
+            val totalApplicable = targetAudit.hiddenCount + targetAudit.exposedCount
             summaryTitle = statusHeadline(ctx, overallStatus)
             summarySubtitle = ctx.getString(
                 R.string.detection_test_summary_desc,
-                sensitivePackages.size,
+                totalApplicable,
                 targetAudit.hiddenCount,
                 targetAudit.exposedCount,
             )
         } else {
+            overallStatus = envAudit.allEnvStatus
             val scopedApps = rawConfig.scope.keys.filter { it in installedSet }.sortedWith(PackageHelper.Comparators.byLabel)
             if (scopedApps.isEmpty()) {
                 overallStatus = maxSeverity(overallStatus, CheckStatus.WARN)
@@ -210,7 +237,16 @@ class DetectionTestFragment : Fragment(R.layout.fragment_detection_test) {
                 var cleanCount = 0
                 var flaggedCount = 0
                 for (pkg in scopedApps) {
-                    val appAudit = auditSingleApp(ctx, pkg, rawConfig, presetPackages, sensitivePackages, installedSet, adbEnabled, collectDetails = false)
+                    val appAudit = auditSingleApp(
+                        ctx,
+                        pkg,
+                        rawConfig,
+                        presetPackages,
+                        sensitivePackages,
+                        sharedUidMap,
+                        adbEnabled,
+                        collectDetails = false,
+                    )
                     overallStatus = maxSeverity(overallStatus, appAudit.worstStatus)
                     val rowStatus = appAudit.worstStatus
                     if (rowStatus == CheckStatus.PASS || rowStatus == CheckStatus.INFO) {
@@ -244,7 +280,7 @@ class DetectionTestFragment : Fragment(R.layout.fragment_detection_test) {
             }
         }
 
-        return AuditReport(overallStatus, summaryTitle, summarySubtitle, envRows, resultRows)
+        return AuditReport(overallStatus, summaryTitle, summarySubtitle, envAudit.rows, resultRows)
     }
 
     private fun buildEnvironmentAuditRows(
@@ -252,9 +288,10 @@ class DetectionTestFragment : Fragment(R.layout.fragment_detection_test) {
         installedSet: Set<String>,
         rawConfig: JsonConfig,
         adbEnabled: Boolean,
-    ): List<AuditRow> {
+    ): EnvAudit {
         val rows = mutableListOf<AuditRow>()
         val serviceVer = ServiceClient.serviceVersion
+        val serviceVerName = if (serviceVer > 0) ServiceClient.serviceVersionName else null
         val serviceRow = when {
             serviceVer <= 0 -> AuditRow(
                 title = ctx.getString(R.string.detection_test_service_title),
@@ -266,6 +303,15 @@ class DetectionTestFragment : Fragment(R.layout.fragment_detection_test) {
                 subtitle = ctx.getString(R.string.detection_test_service_old, serviceVer),
                 status = CheckStatus.WARN,
             )
+            !serviceVerName.isNullOrBlank() && serviceVerName != BuildConfig.APP_VERSION_NAME -> AuditRow(
+                title = ctx.getString(R.string.detection_test_service_title),
+                subtitle = ctx.getString(
+                    R.string.detection_test_service_version_mismatch,
+                    serviceVerName,
+                    BuildConfig.APP_VERSION_NAME,
+                ),
+                status = CheckStatus.WARN,
+            )
             else -> AuditRow(
                 title = ctx.getString(R.string.detection_test_service_title),
                 subtitle = ctx.getString(R.string.detection_test_service_ok, serviceVer, ServiceClient.filterCount),
@@ -275,7 +321,7 @@ class DetectionTestFragment : Fragment(R.layout.fragment_detection_test) {
         rows += serviceRow
 
         val installedConflicts = Utils.conflictedModules.filter { it in installedSet }
-        rows += if (installedConflicts.isEmpty()) {
+        val conflictRow = if (installedConflicts.isEmpty()) {
             AuditRow(
                 title = ctx.getString(R.string.detection_test_conflict_title),
                 subtitle = ctx.getString(R.string.detection_test_conflict_none),
@@ -287,6 +333,31 @@ class DetectionTestFragment : Fragment(R.layout.fragment_detection_test) {
                 subtitle = ctx.getString(R.string.detection_test_conflict_found, installedConflicts.joinToString()),
                 status = CheckStatus.FAIL,
             )
+        }
+        rows += conflictRow
+
+        var hookLogStatus = CheckStatus.PASS
+        if (serviceVer > 0) {
+            val errorCount = runCatching {
+                ServiceClient.logs.orEmpty().lineSequence().count { it.startsWith("[ERROR]") }
+            }.getOrDefault(0)
+            val hookLogRow = if (errorCount == 0) {
+                AuditRow(
+                    title = ctx.getString(R.string.detection_test_hook_errors_title),
+                    subtitle = ctx.getString(R.string.detection_test_hook_errors_ok),
+                    status = CheckStatus.PASS,
+                    onClick = { if (isAdded) navigate(R.id.nav_logs) },
+                )
+            } else {
+                AuditRow(
+                    title = ctx.getString(R.string.detection_test_hook_errors_title),
+                    subtitle = ctx.getString(R.string.detection_test_hook_errors_found, errorCount),
+                    status = CheckStatus.WARN,
+                    onClick = { if (isAdded) navigate(R.id.nav_logs) },
+                )
+            }
+            hookLogStatus = hookLogRow.status
+            rows += hookLogRow
         }
 
         rows += if (rawConfig.disableActivityLaunchProtection) {
@@ -336,7 +407,10 @@ class DetectionTestFragment : Fragment(R.layout.fragment_detection_test) {
             )
         }
 
-        return rows
+        val criticalEnvStatus = listOf(serviceRow.status, conflictRow.status, hookLogStatus)
+            .fold(CheckStatus.PASS, ::maxSeverity)
+        val allEnvStatus = rows.fold(CheckStatus.PASS) { acc, row -> maxSeverity(acc, row.status) }
+        return EnvAudit(rows, allEnvStatus, criticalEnvStatus)
     }
 
     private fun countConfigRemnants(config: JsonConfig): Int {
@@ -398,23 +472,43 @@ class DetectionTestFragment : Fragment(R.layout.fragment_detection_test) {
         val rows: List<AuditRow>,
     )
 
+    private fun buildSharedUidMap(installedSet: Set<String>): Map<String, List<String>> {
+        val map = mutableMapOf<String, MutableList<String>>()
+        for (pkg in installedSet) {
+            if (pkg in Constants.packagesShouldNotHide || !PackageHelper.exists(pkg)) continue
+            val suid = PackageHelper.loadPackageInfo(pkg).sharedUserId
+            if (!suid.isNullOrEmpty()) {
+                map.getOrPut(suid) { mutableListOf() }.add(pkg)
+            }
+        }
+        return map
+    }
+
+    private fun isSystemAppPackage(pkg: String): Boolean =
+        PackageHelper.exists(pkg) && PackageHelper.loadPackageInfo(pkg).applicationInfo?.isSystemApp() == true
+
     private fun auditSingleApp(
         ctx: Context,
         targetPkg: String,
         rawConfig: JsonConfig,
         presetPackages: Map<String, Set<String>>,
         sensitiveApps: List<String>,
-        installedSet: Set<String>,
+        sharedUidMap: Map<String, List<String>>,
         adbEnabled: Boolean,
         collectDetails: Boolean,
     ): SingleAppAudit {
         val rows = mutableListOf<AuditRow>()
         val appConfig = rawConfig.scope[targetPkg]
         val pm = ctx.packageManager
+        val applicableSensitive = sensitiveApps.filter { it != targetPkg }
 
-        val pkgInfo = runCatching {
-            pm.getPackageInfo(targetPkg, PackageManager.GET_PERMISSIONS)
-        }.getOrNull()
+        val pkgInfo = if (collectDetails) {
+            runCatching {
+                pm.getPackageInfo(targetPkg, PackageManager.GET_PERMISSIONS)
+            }.getOrNull()
+        } else {
+            null
+        }
 
         if (collectDetails) {
             val hasQueryAll = pkgInfo?.requestedPermissions?.contains("android.permission.QUERY_ALL_PACKAGES") == true
@@ -428,14 +522,11 @@ class DetectionTestFragment : Fragment(R.layout.fragment_detection_test) {
         }
 
         val sharedUid = pkgInfo?.sharedUserId
+            ?: if (PackageHelper.exists(targetPkg)) PackageHelper.loadPackageInfo(targetPkg).sharedUserId else null
         var hasSharedUidWarning = false
         if (!sharedUid.isNullOrEmpty()) {
-            val unhookedSiblings = installedSet.filter { otherPkg ->
-                otherPkg != targetPkg &&
-                    otherPkg !in Constants.packagesShouldNotHide &&
-                    PackageHelper.exists(otherPkg) &&
-                    PackageHelper.loadPackageInfo(otherPkg).sharedUserId == sharedUid &&
-                    !rawConfig.scope.containsKey(otherPkg)
+            val unhookedSiblings = sharedUidMap[sharedUid].orEmpty().filter { otherPkg ->
+                otherPkg != targetPkg && !rawConfig.scope.containsKey(otherPkg)
             }
             if (unhookedSiblings.isNotEmpty()) {
                 hasSharedUidWarning = true
@@ -463,12 +554,25 @@ class DetectionTestFragment : Fragment(R.layout.fragment_detection_test) {
             if (collectDetails) {
                 rows += AuditRow(
                     title = ctx.getString(R.string.detection_test_app_protection_title),
-                    subtitle = ctx.getString(R.string.detection_test_not_scoped, sensitiveApps.size),
+                    subtitle = ctx.getString(R.string.detection_test_not_scoped, applicableSensitive.size),
                     status = CheckStatus.FAIL,
                     iconDrawable = PackageHelper.loadAppIcon(targetPkg),
                 )
+                for (sensitivePkg in applicableSensitive) {
+                    val hints = mutableListOf(sensitivePkg)
+                    val hasLaunchIntent = runCatching { pm.getLaunchIntentForPackage(sensitivePkg) != null }.getOrDefault(false)
+                    if (hasLaunchIntent) {
+                        hints += ctx.getString(R.string.detection_test_exposed_intent_hint)
+                    }
+                    rows += AuditRow(
+                        title = PackageHelper.loadAppLabel(sensitivePkg),
+                        subtitle = hints.joinToString(" • "),
+                        status = CheckStatus.FAIL,
+                        iconDrawable = PackageHelper.loadAppIcon(sensitivePkg),
+                    )
+                }
             }
-            return SingleAppAudit(0, sensitiveApps.size, CheckStatus.FAIL, rows)
+            return SingleAppAudit(0, applicableSensitive.size, CheckStatus.FAIL, rows)
         }
 
         val activityProtectionActive = if (appConfig.invertActivityLaunchProtection) {
@@ -491,12 +595,12 @@ class DetectionTestFragment : Fragment(R.layout.fragment_detection_test) {
             )
         }
 
-        val hasSettingsAdbWarn = adbEnabled && appConfig.applySettingTemplates.isEmpty() && appConfig.applySettingsPresets.isEmpty()
-        if (collectDetails && hasSettingsAdbWarn) {
+        val hasSettingsAdbInfo = adbEnabled && appConfig.applySettingTemplates.isEmpty() && appConfig.applySettingsPresets.isEmpty()
+        if (collectDetails && hasSettingsAdbInfo) {
             rows += AuditRow(
                 title = ctx.getString(R.string.detection_test_adb_title),
                 subtitle = ctx.getString(R.string.detection_test_settings_adb_warn),
-                status = CheckStatus.WARN,
+                status = CheckStatus.INFO,
             )
         }
 
@@ -512,8 +616,7 @@ class DetectionTestFragment : Fragment(R.layout.fragment_detection_test) {
         var exposedCount = 0
         val sensitiveRows = if (collectDetails) mutableListOf<AuditRow>() else null
 
-        for (sensitivePkg in sensitiveApps) {
-            if (sensitivePkg == targetPkg) continue
+        for (sensitivePkg in applicableSensitive) {
             val isHidden = evaluateShouldHide(targetPkg, appConfig, sensitivePkg, rawConfig, presetPackages)
             if (isHidden) {
                 hiddenCount++
@@ -529,7 +632,7 @@ class DetectionTestFragment : Fragment(R.layout.fragment_detection_test) {
                 exposedCount++
                 if (sensitiveRows != null) {
                     val hints = mutableListOf(sensitivePkg)
-                    if (appConfig.useWhitelist && appConfig.excludeSystemApps && PackageHelper.exists(sensitivePkg) && PackageHelper.isSystem(sensitivePkg)) {
+                    if (appConfig.useWhitelist && appConfig.excludeSystemApps && isSystemAppPackage(sensitivePkg)) {
                         hints += ctx.getString(R.string.detection_test_exposed_system_hint)
                     }
                     val hasLaunchIntent = runCatching { pm.getLaunchIntentForPackage(sensitivePkg) != null }.getOrDefault(false)
@@ -553,7 +656,7 @@ class DetectionTestFragment : Fragment(R.layout.fragment_detection_test) {
 
         val worstStatus = when {
             exposedCount > 0 -> CheckStatus.FAIL
-            !activityProtectionActive || hasSharedUidWarning || hasSettingsAdbWarn -> CheckStatus.WARN
+            !activityProtectionActive || hasSharedUidWarning -> CheckStatus.WARN
             else -> CheckStatus.PASS
         }
 
@@ -588,7 +691,7 @@ class DetectionTestFragment : Fragment(R.layout.fragment_detection_test) {
             }
         }
 
-        if (appConfig.useWhitelist && appConfig.excludeSystemApps && PackageHelper.exists(query) && PackageHelper.isSystem(query)) {
+        if (appConfig.useWhitelist && appConfig.excludeSystemApps && isSystemAppPackage(query)) {
             return false
         }
 
@@ -660,7 +763,17 @@ class DetectionTestFragment : Fragment(R.layout.fragment_detection_test) {
         }
 
         if (row.onClick != null) {
+            itemBinding.root.isClickable = true
+            itemBinding.root.isFocusable = true
             itemBinding.root.setOnClickListener { row.onClick.invoke() }
+            itemBinding.itemChevron.isVisible = true
+            itemBinding.itemChevron.rotation =
+                if (resources.configuration.layoutDirection == View.LAYOUT_DIRECTION_RTL) 90f else -90f
+        } else {
+            itemBinding.root.isClickable = false
+            itemBinding.root.isFocusable = false
+            itemBinding.root.setOnClickListener(null)
+            itemBinding.itemChevron.isVisible = false
         }
 
         container.addView(itemBinding.root)

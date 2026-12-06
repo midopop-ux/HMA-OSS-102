@@ -245,6 +245,7 @@
     <string name="backup_restore_append">دمج (إضافة)</string>
     <string name="backup_restore_items_count">%d عنصر</string>
     <!-- Detection & Leak Test -->
+    <string name="detection_test_audit_subtitle">تدقيق الحماية والإعدادات</string>
     <string name="detection_test_select_app">اختر التطبيق المستهدف</string>
     <string name="detection_test_audit_all">فحص كل المفعّل</string>
     <string name="detection_test_open_app_settings">إعدادات التطبيق</string>
@@ -253,7 +254,11 @@
     <string name="detection_test_service_title">خدمة HMA في النظام</string>
     <string name="detection_test_service_ok">تعمل بنجاح (إصدار %1$d) • تمت تصفية %2$d طلباً</string>
     <string name="detection_test_service_old">تعمل نسخة أقدم في النظام (v%d)، يُرجى إعادة التشغيل</string>
+    <string name="detection_test_service_version_mismatch">نسخة الخدمة (%1$s) تختلف عن التطبيق (%2$s)، يُرجى إعادة التشغيل</string>
     <string name="detection_test_service_off">الخدمة غير نشطة. فعّل الإضافة واختر إطار النظام داخل LSPosed.</string>
+    <string name="detection_test_hook_errors_title">سجل أخطاء الخطافات</string>
+    <string name="detection_test_hook_errors_ok">لا توجد أخطاء مسجّلة في سجل التشغيل الحالي</string>
+    <string name="detection_test_hook_errors_found">تم رصد %d خطأ في سجل التشغيل — اضغط للعرض</string>
     <string name="detection_test_conflict_title">إضافات متعارضة</string>
     <string name="detection_test_conflict_none">لا توجد نسخ متعارضة من HMA مثبتة</string>
     <string name="detection_test_conflict_found">تم العثور على إضافة متعارضة: %s</string>
@@ -291,5 +296,5 @@
     <string name="detection_test_no_scoped_apps">لا توجد تطبيقات مفعّلة في النطاق بعد. اختر أي تطبيق بالأعلى لفحصه.</string>
     <string name="detection_test_all_scoped_summary">تم فحص %1$d تطبيق مفعّل: %2$d سليم، و%3$d به تسريب أو تحذير</string>
     <string name="detection_test_app_exposure_item">%1$d مكشوف • %2$d مخفي</string>
-    <string name="detection_test_hint_self">ملاحظة: يختبر الفحص قواعد الإخفاء، القوالب، الصلاحيات، وحالة النظام الفعلية؛ أما فحوصات النواة المباشرة (Native Syscalls) فتعتمد على عزل النواة/Zygisk.</string>
+    <string name="detection_test_hint_self">ملاحظة: يختبر هذا التدقيق قواعد الإخفاء، القوالب، الصلاحيات، حالة النظام، وسجلات الخدمة ولا يحاكي الاستعلام من داخل عملية التطبيق؛ أما فحوصات النواة المباشرة فتعتمد على عزل النواة/Zygisk.</string>
 </resources>

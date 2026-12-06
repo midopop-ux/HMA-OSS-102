@@ -5,6 +5,9 @@
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
     android:layout_marginBottom="@dimen/item_padding_mini2x"
+    android:clickable="false"
+    android:focusable="false"
+    android:foreground="?attr/selectableItemBackground"
     app:cardCornerRadius="16dp"
     app:cardElevation="0dp"
     app:strokeWidth="0dp">
@@ -58,6 +61,17 @@
             android:textAppearance="@style/TextAppearance.Material3.LabelMedium"
             android:textStyle="bold"
             tools:text="OK" />
+
+        <ImageView
+            android:id="@+id/item_chevron"
+            android:layout_width="20dp"
+            android:layout_height="20dp"
+            android:layout_marginStart="6dp"
+            android:alpha="0.6"
+            android:importantForAccessibility="no"
+            android:src="@drawable/keyboard_arrow_down_24px"
+            android:visibility="gone"
+            app:tint="?android:textColorSecondary" />
 
     </LinearLayout>
 </com.google.android.material.card.MaterialCardView>

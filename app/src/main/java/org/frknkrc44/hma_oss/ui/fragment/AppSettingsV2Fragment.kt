@@ -497,7 +497,7 @@ class AppSettingsV2Fragment : Fragment(R.layout.fragment_settings) {
                                 if (checked[i]) name else null
                             }
                             updateApplySettingsTemplates()
-                            parent.saveConfigIfLive()
+                            this@TemplateConfigPreferenceFragment.parent.saveConfigIfLive()
                         }
 
                     if (templates.isNotEmpty()) {

@@ -20,32 +20,73 @@ import icu.nullptr.hidemyapplist.ui.util.ThemeUtils.asDrawable
 import icu.nullptr.hidemyapplist.ui.util.asComponentName
 import icu.nullptr.hidemyapplist.ui.util.get
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import me.zhanghai.android.appiconloader.AppIconLoader
 import org.frknkrc44.hma_oss.BuildConfig
 import org.frknkrc44.hma_oss.R
 import java.text.Collator
 import java.util.Locale
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 object PackageHelper {
     const val TAG = "PackageHelper"
 
+    private val workerCount = Runtime.getRuntime().availableProcessors().coerceIn(2, 6)
+    private val iconWorkerCount = workerCount.coerceAtMost(4)
+
+    private val iconExecutor by lazy {
+        val threadId = AtomicInteger(1)
+        Executors.newFixedThreadPool(iconWorkerCount) { runnable ->
+            Thread(runnable, "HMA-IconLoader-${threadId.getAndIncrement()}").apply {
+                isDaemon = true
+                priority = Thread.NORM_PRIORITY - 1
+            }
+        }
+    }
+
+    private val iconLoaders: ThreadLocal<AppIconLoader> = ThreadLocal.withInitial {
+        val iconSize = hmaApp.resources.getDimensionPixelSize(R.dimen.app_icon_size)
+        AppIconLoader(iconSize, false, hmaApp)
+    }
+
+    private class LocaleCollator(val locale: Locale, val collator: Collator)
+
+    private val collatorLocal = ThreadLocal<LocaleCollator>()
+
+    private fun getCollator(): Collator {
+        val locale = Locale.getDefault()
+        val existing = collatorLocal.get()
+        if (existing != null && existing.locale == locale) {
+            return existing.collator
+        }
+        return Collator.getInstance(locale).also {
+            collatorLocal.set(LocaleCollator(locale, it))
+        }
+    }
+
     class PackageCache(
         val info: PackageInfo,
         val label: String,
-        val icon: Drawable,
+        @Volatile var icon: Drawable? = null,
         val userId: Int,
+        val normalizedLabel: String = label.lowercase(Locale.getDefault()),
     )
 
     object Comparators {
         val byLabel = Comparator<String> { o1, o2 ->
             try {
-                val n1 = loadAppLabel(o1).lowercase(Locale.getDefault())
-                val n2 = loadAppLabel(o2).lowercase(Locale.getDefault())
-                Collator.getInstance(Locale.getDefault()).compare(n1, n2)
+                val n1 = loadNormalizedLabel(o1)
+                val n2 = loadNormalizedLabel(o2)
+                getCollator().compare(n1, n2)
             } catch (_: Throwable) {
                 byPackageName.compare(o1, o2)
             }
@@ -53,7 +94,7 @@ object PackageHelper {
         val byPackageName = Comparator<String> { o1, o2 ->
             val n1 = o1.lowercase(Locale.getDefault())
             val n2 = o2.lowercase(Locale.getDefault())
-            Collator.getInstance(Locale.getDefault()).compare(n1, n2)
+            getCollator().compare(n1, n2)
         }
         val byInstallTime = Comparator<String> { o1, o2 ->
             try {
@@ -76,6 +117,9 @@ object PackageHelper {
     }
 
     private val packageCache = MutableSharedFlow<Map<String, PackageCache>>(replay = 1)
+    @Volatile
+    private var cachedMap: Map<String, PackageCache> = emptyMap()
+    private val refreshGeneration = AtomicLong(0L)
     val appList = MutableSharedFlow<List<String>>(replay = 1)
 
     val isRefreshing = MutableSharedFlow<Boolean>(replay = 1)
@@ -86,54 +130,40 @@ object PackageHelper {
         invalidateCache()
     }
 
+    fun warmUp() {
+        // Accessing PackageHelper triggers object initialization and starts background refresh once.
+    }
+
+    private fun <T> splitIntoChunks(items: List<T>, maxChunks: Int): List<List<T>> {
+        if (items.isEmpty()) return emptyList()
+        val chunkSize = (items.size + maxChunks - 1) / maxChunks
+        return items.chunked(chunkSize)
+    }
+
     fun invalidateCache(
         onFinished: ((Throwable?) -> Unit)? = null
     ) {
-        hmaApp.globalScope.launch {
-            isRefreshing.emit(true)
-            val cache = withContext(Dispatchers.IO) {
-                val pm = hmaApp.packageManager
-                val um = hmaApp.getSystemService(Context.USER_SERVICE) as UserManager
-                val profiles = um.userProfiles
-
-                if (ConfigManager.packageQueryWorkaround) {
-                    mutableMapOf<String, PackageCache>().also { cacheMap ->
-                        for (userProfile: UserHandle in profiles) {
-                            val packages = ServiceClient.getPackageNames(userProfile.hashCode()) ?: arrayOf<String>()
-                            for (packageName in packages) {
-                                val packageInfo = ServiceClient.getPackageInfo(packageName, userProfile.hashCode())!!
-                                if (packageInfo.packageName in Constants.packagesShouldNotHide) continue
-                                packageInfo.applicationInfo?.let { appInfo ->
-                                    val label = pm.getApplicationLabel(appInfo).toString()
-                                    val icon = loadAppIconFromAppInfo(appInfo)
-                                    if (!cacheMap.containsKey(packageInfo.packageName)) {
-                                        cacheMap[packageInfo.packageName] = PackageCache(packageInfo, label, icon, userProfile.hashCode())
-                                    }
-                                }
-                            }
-                        }
-                    }
-                } else {
-                    mutableMapOf<String, PackageCache>().also { cacheMap ->
-                        for (userProfile: UserHandle in profiles) {
-                            val packages = getInstalledPackagesAsUser(pm, userProfile.hashCode())
-                            for (packageInfo in packages) {
-                                if (packageInfo.packageName in Constants.packagesShouldNotHide) continue
-                                packageInfo.applicationInfo?.let { appInfo ->
-                                    val label = pm.getApplicationLabel(appInfo).toString()
-                                    val icon = loadAppIconFromAppInfo(appInfo)
-                                    if (!cacheMap.containsKey(packageInfo.packageName)) {
-                                        cacheMap[packageInfo.packageName] = PackageCache(packageInfo, label, icon, userProfile.hashCode())
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
+        val gen = refreshGeneration.incrementAndGet()
+        hmaApp.globalScope.launch(Dispatchers.IO) {
+            if (gen == refreshGeneration.get()) {
+                isRefreshing.emit(true)
             }
-            packageCache.emit(cache)
-            appList.emit(cache.keys.toList())
-            isRefreshing.emit(false)
+
+            val pm = hmaApp.packageManager
+            val um = hmaApp.getSystemService(Context.USER_SERVICE) as UserManager
+            val profiles = um.userProfiles
+            val locale = Locale.getDefault()
+            val useWorkaround = ConfigManager.packageQueryWorkaround
+
+            val cache = loadPackageMetadataParallel(pm, profiles, locale, useWorkaround)
+
+            if (gen == refreshGeneration.get()) {
+                cachedMap = cache
+                packageCache.emit(cache)
+                appList.emit(cache.keys.toList())
+                isRefreshing.emit(false)
+                preloadIconsInBackground(cache, gen)
+            }
         }.apply {
             if (onFinished != null) {
                 invokeOnCompletion(onFinished)
@@ -141,16 +171,116 @@ object PackageHelper {
         }
     }
 
-    suspend fun sortList(firstComparator: Comparator<String>) {
-        var comparator = when (PrefManager.appFilter_sortMethod) {
-            PrefManager.SortMethod.BY_LABEL -> Comparators.byLabel
-            PrefManager.SortMethod.BY_PACKAGE_NAME -> Comparators.byPackageName
-            PrefManager.SortMethod.BY_INSTALL_TIME -> Comparators.byInstallTime
-            PrefManager.SortMethod.BY_UPDATE_TIME -> Comparators.byUpdateTime
+    private suspend fun loadPackageMetadataParallel(
+        pm: PackageManager,
+        profiles: List<UserHandle>,
+        locale: Locale,
+        useWorkaround: Boolean,
+    ): Map<String, PackageCache> = coroutineScope {
+        val rawEntries = mutableListOf<Pair<PackageInfo, Int>>()
+        val seenPackages = HashSet<String>()
+
+        for (userProfile in profiles) {
+            val userId = userProfile.hashCode()
+            val packages = if (useWorkaround) {
+                val names = ServiceClient.getPackageNames(userId)?.toList().orEmpty()
+                fetchPackageInfosParallel(names, userId)
+            } else {
+                getInstalledPackagesAsUserParallel(pm, userId)
+            }
+
+            for (packageInfo in packages) {
+                val pkgName = packageInfo.packageName
+                if (pkgName in Constants.packagesShouldNotHide) continue
+                if (packageInfo.applicationInfo == null) continue
+                if (seenPackages.add(pkgName)) {
+                    rawEntries.add(packageInfo to userId)
+                }
+            }
         }
-        if (PrefManager.appFilter_reverseOrder) comparator = comparator.reversed()
-        val list = appList.first().sortedWith(firstComparator.then(comparator))
-        appList.emit(list)
+
+        val chunks = splitIntoChunks(rawEntries, workerCount)
+        val builtLists = chunks.map { chunk ->
+            async(Dispatchers.IO) {
+                chunk.mapNotNull { (packageInfo, userId) ->
+                    val appInfo = packageInfo.applicationInfo ?: return@mapNotNull null
+                    val label = runCatching { pm.getApplicationLabel(appInfo).toString() }
+                        .getOrDefault(packageInfo.packageName)
+                    packageInfo.packageName to PackageCache(
+                        info = packageInfo,
+                        label = label,
+                        icon = null,
+                        userId = userId,
+                        normalizedLabel = label.lowercase(locale),
+                    )
+                }
+            }
+        }.awaitAll()
+
+        LinkedHashMap<String, PackageCache>(rawEntries.size).apply {
+            for (list in builtLists) {
+                for ((pkgName, entry) in list) {
+                    put(pkgName, entry)
+                }
+            }
+        }
+    }
+
+    private suspend fun fetchPackageInfosParallel(
+        packageNames: List<String>,
+        userId: Int,
+    ): List<PackageInfo> = coroutineScope {
+        if (packageNames.isEmpty()) return@coroutineScope emptyList()
+        splitIntoChunks(packageNames, workerCount).map { chunk ->
+            async(Dispatchers.IO) {
+                chunk.mapNotNull { pkgName ->
+                    if (pkgName in Constants.packagesShouldNotHide) return@mapNotNull null
+                    runCatching { ServiceClient.getPackageInfo(pkgName, userId) }.getOrNull()
+                }
+            }
+        }.awaitAll().flatten()
+    }
+
+    private suspend fun getInstalledPackagesAsUserParallel(
+        pm: PackageManager,
+        userId: Int,
+    ): List<PackageInfo> {
+        return if (userId == 0) {
+            pm.getInstalledPackages(0)
+        } else {
+            val packages = ServiceClient.getPackageNames(userId)?.toList().orEmpty()
+            fetchPackageInfosParallel(packages, userId)
+        }
+    }
+
+    private fun preloadIconsInBackground(cache: Map<String, PackageCache>, gen: Long) {
+        val entries = cache.values.toList()
+        if (entries.isEmpty()) return
+        for (chunk in splitIntoChunks(entries, iconWorkerCount)) {
+            iconExecutor.execute {
+                for (entry in chunk) {
+                    if (cachedMap !== cache || gen != refreshGeneration.get()) return@execute
+                    if (entry.icon != null) continue
+                    val appInfo = entry.info.applicationInfo ?: continue
+                    entry.icon = loadAppIconFromAppInfo(appInfo)
+                }
+            }
+        }
+    }
+
+    suspend fun sortList(firstComparator: Comparator<String>) {
+        val sourceList = appList.first()
+        val sorted = withContext(Dispatchers.Default) {
+            var comparator = when (PrefManager.appFilter_sortMethod) {
+                PrefManager.SortMethod.BY_LABEL -> Comparators.byLabel
+                PrefManager.SortMethod.BY_PACKAGE_NAME -> Comparators.byPackageName
+                PrefManager.SortMethod.BY_INSTALL_TIME -> Comparators.byInstallTime
+                PrefManager.SortMethod.BY_UPDATE_TIME -> Comparators.byUpdateTime
+            }
+            if (PrefManager.appFilter_reverseOrder) comparator = comparator.reversed()
+            sourceList.sortedWith(firstComparator.then(comparator))
+        }
+        appList.emit(sorted)
     }
 
     private suspend fun getCacheNoThrow() = try {
@@ -159,30 +289,56 @@ object PackageHelper {
         mapOf()
     }
 
-    fun exists(packageName: String) = runBlocking {
-        getCacheNoThrow().contains(packageName)
+    private fun getCacheSnapshot(): Map<String, PackageCache> {
+        val current = cachedMap
+        return if (current.isNotEmpty()) current else runBlocking { getCacheNoThrow() }
     }
 
-    fun loadPackageInfo(packageName: String): PackageInfo = runBlocking {
-        getCacheNoThrow()[packageName]!!.info
+    fun exists(packageName: String): Boolean = getCacheSnapshot().containsKey(packageName)
+
+    fun loadPackageInfo(packageName: String): PackageInfo = getCacheSnapshot()[packageName]!!.info
+
+    fun loadAppLabel(packageName: String): String = getCacheSnapshot()[packageName]?.label ?: packageName
+
+    fun loadNormalizedLabel(packageName: String): String =
+        getCacheSnapshot()[packageName]?.normalizedLabel ?: packageName.lowercase(Locale.getDefault())
+
+    fun getCachedIcon(packageName: String): Drawable? = cachedMap[packageName]?.icon
+
+    fun loadAppIcon(packageName: String): Drawable {
+        val entry = getCacheSnapshot()[packageName] ?: return defaultAppIcon()
+        entry.icon?.let { return it }
+        val appInfo = entry.info.applicationInfo ?: return defaultAppIcon()
+        return loadAppIconFromAppInfo(appInfo).also { entry.icon = it }
     }
 
-    fun loadAppLabel(packageName: String): String = runBlocking {
-        getCacheNoThrow()[packageName]?.label ?: packageName
+    fun loadAppIconAsync(packageName: String, onLoaded: (Drawable) -> Unit) {
+        val existingEntry = cachedMap[packageName]
+        val existingIcon = existingEntry?.icon
+        if (existingIcon != null) {
+            onLoaded(existingIcon)
+            return
+        }
+        iconExecutor.execute {
+            val entry = existingEntry ?: getCacheSnapshot()[packageName]
+            val drawable = entry?.let {
+                it.icon ?: it.info.applicationInfo?.let { appInfo ->
+                    loadAppIconFromAppInfo(appInfo).also { loaded -> it.icon = loaded }
+                }
+            } ?: defaultAppIcon()
+            hmaApp.globalScope.launch(Dispatchers.Main) {
+                onLoaded(drawable)
+            }
+        }
     }
 
-    fun loadAppIcon(packageName: String): Drawable = runBlocking {
-        getCacheNoThrow()[packageName]?.icon ?:
-            android.R.drawable.sym_def_app_icon.asDrawable(hmaApp)
-    }
+    fun loadUserId(packageName: String): Int = getCacheSnapshot()[packageName]?.userId ?: 0
 
-    fun loadUserId(packageName: String): Int = runBlocking {
-        getCacheNoThrow()[packageName]?.userId ?: 0
-    }
+    fun isSystem(packageName: String): Boolean =
+        getCacheSnapshot()[packageName]?.info?.applicationInfo?.flags?.and(ApplicationInfo.FLAG_SYSTEM) != 0
 
-    fun isSystem(packageName: String): Boolean = runBlocking {
-        getCacheNoThrow()[packageName]?.info?.applicationInfo?.flags?.and(ApplicationInfo.FLAG_SYSTEM) != 0
-    }
+    private fun defaultAppIcon(): Drawable =
+        android.R.drawable.sym_def_app_icon.asDrawable(hmaApp)
 
     fun loadAppIconFromAppInfo(appInfo: ApplicationInfo): Drawable {
         return if (appInfo.packageName == BuildConfig.APPLICATION_ID) {
@@ -194,7 +350,8 @@ object PackageHelper {
             }
         } else {
             try {
-                hmaApp.appIconLoader.loadIcon(appInfo).toDrawable(hmaApp.resources)
+                val loader = iconLoaders.get() ?: hmaApp.appIconLoader
+                loader.loadIcon(appInfo).toDrawable(hmaApp.resources)
             } catch (e: Throwable) {
                 ServiceClient.log(Log.ERROR, TAG, e.stackTraceToString())
 
@@ -215,7 +372,7 @@ object PackageHelper {
 
     fun findEnabledAppComponent(context: Context): ComponentName? {
         with (context.packageManager) {
-            val pkgInfo =  getPackageInfo(BuildConfig.APPLICATION_ID, PackageManager.GET_ACTIVITIES)!!
+            val pkgInfo = getPackageInfo(BuildConfig.APPLICATION_ID, PackageManager.GET_ACTIVITIES)!!
 
             return pkgInfo.activities?.firstOrNull { it.targetActivity != null }?.asComponentName()
         }
@@ -226,7 +383,7 @@ object PackageHelper {
             pm.getInstalledPackages(0)
         } else {
             val packages = ServiceClient.getPackageNames(userId) ?: arrayOf<String>()
-            packages.mapNotNull { ServiceClient.getPackageInfo(it, userId) }
+            packages.mapNotNull { runCatching { ServiceClient.getPackageInfo(it, userId) }.getOrNull() }
         }
     }
 }

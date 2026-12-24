@@ -20,6 +20,7 @@ import icu.nullptr.hidemyapplist.ui.util.navController
 import icu.nullptr.hidemyapplist.ui.util.setEdge2EdgeFlags
 import icu.nullptr.hidemyapplist.ui.util.setupToolbar
 import icu.nullptr.hidemyapplist.util.PackageHelper
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import org.frknkrc44.hma_oss.R
 import org.frknkrc44.hma_oss.databinding.FragmentAppSelectBinding
@@ -33,6 +34,7 @@ abstract class AppSelectFragment : Fragment(R.layout.fragment_app_select) {
     protected abstract val adapter: AppSelectAdapter
 
     private var search = ""
+    private var sortJob: Job? = null
 
     protected open fun onBack() {
         navController.navigateUp()
@@ -43,7 +45,9 @@ abstract class AppSelectFragment : Fragment(R.layout.fragment_app_select) {
     }
 
     protected open fun sortList() {
-        lifecycleScope.launch {
+        if (view == null) return
+        sortJob?.cancel()
+        sortJob = viewLifecycleOwner.lifecycleScope.launch {
             PackageHelper.sortList(firstComparator)
             applyFilter()
         }
@@ -141,9 +145,9 @@ abstract class AppSelectFragment : Fragment(R.layout.fragment_app_select) {
             )
         )
 
-        lifecycleScope.launch {
+        viewLifecycleOwner.lifecycleScope.launch {
             PackageHelper.isRefreshing
-                .flowWithLifecycle(lifecycle)
+                .flowWithLifecycle(viewLifecycleOwner.lifecycle)
                 .collect { isRefreshing ->
                     binding.swipeRefresh.isRefreshing = isRefreshing
 
@@ -152,8 +156,6 @@ abstract class AppSelectFragment : Fragment(R.layout.fragment_app_select) {
                     }
                 }
         }
-
-        sortList()
 
         setEdge2EdgeFlags(binding.root)
     }
@@ -172,7 +174,7 @@ abstract class AppSelectFragment : Fragment(R.layout.fragment_app_select) {
         }
 
         private fun checkIfEmpty() {
-            val emptyViewVisible = recyclerView.adapter!!.itemCount < 1
+            val emptyViewVisible = (recyclerView.adapter?.itemCount ?: 0) < 1
             emptyView.visibility = if (emptyViewVisible) View.VISIBLE else View.GONE
             if (emptyViewVisible) {
                 emptyView.findViewById<TextView>(R.id.list_empty_text).text = getString(

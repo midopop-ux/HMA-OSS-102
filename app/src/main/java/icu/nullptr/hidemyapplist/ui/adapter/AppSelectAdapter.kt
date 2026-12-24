@@ -20,15 +20,16 @@ abstract class AppSelectAdapter(
     }
 
     private inner class AppFilter : Filter() {
-        override fun performFiltering(constraint: CharSequence): FilterResults {
+        override fun performFiltering(constraint: CharSequence?): FilterResults {
             return runBlocking {
-                val constraintLowered = constraint.toString().trim().lowercase()
+                val constraintLowered = constraint?.toString()?.trim()?.lowercase().orEmpty()
                 val filteredList = PackageHelper.appList.first().filter {
                     if (firstFilter?.invoke(it) == false) return@filter false
                     if (!PrefManager.appFilter_showSystem && PackageHelper.isSystem(it)) return@filter false
                     if (it == BuildConfig.APPLICATION_ID && hideMyself) return@filter false
-                    val label = PackageHelper.loadAppLabel(it)
-                    label.lowercase().contains(constraintLowered) || it.lowercase().contains(constraintLowered)
+                    if (constraintLowered.isEmpty()) return@filter true
+                    val normalizedLabel = PackageHelper.loadNormalizedLabel(it)
+                    normalizedLabel.contains(constraintLowered) || it.lowercase().contains(constraintLowered)
                 }
 
                 FilterResults().also { it.values = filteredList }

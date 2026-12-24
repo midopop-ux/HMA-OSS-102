@@ -30,7 +30,7 @@ class StatAdapter() : RecyclerView.Adapter<StatAdapter.ViewHolder>() {
 
             logs[position] = StatItem(packageName, filterCount, PackageHelper.refreshing)
 
-            val resort = logs.sortedWith { it1, it2 -> if (it1.totalCount > it2.totalCount) -1 else 0 }
+            val resort = logs.sortedWith { it1, it2 -> it2.totalCount.compareTo(it1.totalCount) }
             val newIndex = resort.indexOfFirst { it.packageName == packageName }
 
             logs.clear()
@@ -56,12 +56,25 @@ class StatAdapter() : RecyclerView.Adapter<StatAdapter.ViewHolder>() {
     }
 
     class ViewHolder(private val binding: StatItemViewBinding) : RecyclerView.ViewHolder(binding.root) {
+        private var boundPackage: String? = null
+
         fun bind(logItem: StatItem) {
+            boundPackage = logItem.packageName
             if (logItem.refreshing) {
                 binding.tag.text = logItem.packageName
             } else {
-                binding.icon.setImageDrawable(PackageHelper.loadAppIcon(logItem.packageName))
                 binding.tag.text = PackageHelper.loadAppLabel(logItem.packageName)
+                val cachedIcon = PackageHelper.getCachedIcon(logItem.packageName)
+                if (cachedIcon != null) {
+                    binding.icon.setImageDrawable(cachedIcon)
+                } else {
+                    binding.icon.setImageDrawable(null)
+                    PackageHelper.loadAppIconAsync(logItem.packageName) { drawable ->
+                        if (boundPackage == logItem.packageName) {
+                            binding.icon.setImageDrawable(drawable)
+                        }
+                    }
+                }
             }
 
             binding.countPkgMgr.text = logItem.filterCount.packageManagerCount.toString()

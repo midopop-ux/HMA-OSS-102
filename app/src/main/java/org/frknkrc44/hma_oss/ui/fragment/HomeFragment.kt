@@ -30,13 +30,14 @@ import icu.nullptr.hidemyapplist.ui.util.navigate
 import icu.nullptr.hidemyapplist.ui.util.setEdge2EdgeFlags
 import icu.nullptr.hidemyapplist.ui.util.setupToolbar
 import icu.nullptr.hidemyapplist.ui.util.showToast
+import icu.nullptr.hidemyapplist.util.PackageHelper
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.frknkrc44.hma_oss.BuildConfig
 import org.frknkrc44.hma_oss.R
 import org.frknkrc44.hma_oss.databinding.FragmentHomeBinding
-import kotlin.concurrent.thread
 
 /**
  * A simple [Fragment] subclass.
@@ -265,20 +266,27 @@ class HomeFragment : Fragment(R.layout.fragment_home) {
         var serviceVersion = ServiceClient.serviceVersion
         loadEnabledIndicator(serviceVersion)
         if (serviceVersion > 0) {
+            PackageHelper.warmUp()
             return
         }
+        if (!ConfigManager.packageQueryWorkaround) {
+            PackageHelper.warmUp()
+        }
 
-        thread {
-            var count = 0
-
-            while (ServiceClient.serviceVersion.also { serviceVersion = it } <= 0 && count++ < 100) {
-                Thread.sleep(100)
+        viewLifecycleOwner.lifecycleScope.launch {
+            val resolvedVersion = withContext(Dispatchers.IO) {
+                var count = 0
+                var ver = ServiceClient.serviceVersion
+                while (ver <= 0 && count++ < 100) {
+                    delay(100)
+                    ver = ServiceClient.serviceVersion
+                }
+                ver
             }
 
-            if (serviceVersion > 0) {
-                lifecycleScope.launch {
-                    loadEnabledIndicator(serviceVersion)
-                }
+            if (resolvedVersion > 0 && isAdded && view != null) {
+                loadEnabledIndicator(resolvedVersion)
+                PackageHelper.warmUp()
             }
         }
     }

@@ -30,15 +30,28 @@ class AppItemView @JvmOverloads constructor(
             binding.checkbox.isChecked = value
         }
 
+    private var boundPackage: String? = null
+
     constructor(context: Context, isCheckable: Boolean) : this(context) {
         binding.checkbox.visibility = if (isCheckable) VISIBLE else GONE
     }
 
     fun load(packageName: String) {
+        boundPackage = packageName
         binding.packageName.text = packageName
         try {
             binding.label.text = PackageHelper.loadAppLabel(packageName)
-            binding.icon.setImageDrawable(PackageHelper.loadAppIcon(packageName))
+            val cachedIcon = PackageHelper.getCachedIcon(packageName)
+            if (cachedIcon != null) {
+                binding.icon.setImageDrawable(cachedIcon)
+            } else {
+                binding.icon.setImageDrawable(null)
+                PackageHelper.loadAppIconAsync(packageName) { drawable ->
+                    if (boundPackage == packageName) {
+                        binding.icon.setImageDrawable(drawable)
+                    }
+                }
+            }
         } catch (_: Throwable) {
             binding.label.text = packageName
             binding.icon.setImageResource(android.R.drawable.sym_def_app_icon)

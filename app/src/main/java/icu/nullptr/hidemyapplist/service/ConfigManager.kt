@@ -36,6 +36,7 @@ object ConfigManager {
     data class PresetInfo(val name: String, val type: PTType?, val translation: String)
 
     private const val TAG = "ConfigManager"
+    private val saveLock = Any()
     private lateinit var config: JsonConfig
     val configFile = File("${hmaApp.filesDir.absolutePath}/config.json")
 
@@ -67,16 +68,31 @@ object ConfigManager {
     }
 
     fun saveConfig() {
-        val text = config.toString()
+        synchronized(saveLock) {
+            val text = config.toString()
+            writeConfigFileAtomically(text)
 
-        try {
-            ServiceClient.writeConfig(text)
-        } catch (_: Throwable) {
-            val parcelFD = ParcelFileDescriptor.open(configFile, ParcelFileDescriptor.MODE_READ_ONLY)
-            ServiceClient.writeFD(Constants.PARCEL_TYPE_CONFIG, parcelFD)
+            try {
+                ServiceClient.writeConfig(text)
+            } catch (_: Throwable) {
+                runCatching {
+                    ParcelFileDescriptor.open(configFile, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
+                        ServiceClient.writeFD(Constants.PARCEL_TYPE_CONFIG, pfd)
+                    }
+                }.onFailure { e ->
+                    Log.w(TAG, "Failed to sync config to service via FD", e)
+                }
+            }
         }
+    }
 
-        configFile.writeText(text)
+    private fun writeConfigFileAtomically(text: String) {
+        val tmpFile = File(configFile.parentFile, "${configFile.name}.tmp")
+        tmpFile.writeText(text)
+        if (!tmpFile.renameTo(configFile)) {
+            configFile.writeText(text)
+            tmpFile.delete()
+        }
     }
 
     var detailLog: Boolean

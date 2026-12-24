@@ -84,9 +84,10 @@ class HMAService(val pms: IPackageManager, val pmn: Any?) : IHMAService.Stub() {
     val systemApps = mutableSetOf<String>()
     private val frameworkHooks = mutableSetOf<IFrameworkHook>()
     val executor: ExecutorService = Executors.newSingleThreadExecutor()
-    private val uidHideCache = mutableListOf<Triple<Int, String, MutableList<String>>>()
+    private val uidHideCache = ConcurrentHashMap<Int, Pair<String, MutableSet<String>>>()
     private val cachedAppSignatures: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
+    @Volatile
     var config = JsonConfig().apply { detailLog = true }
         private set
 
@@ -275,7 +276,7 @@ class HMAService(val pms: IPackageManager, val pmn: Any?) : IHMAService.Stub() {
     fun increaseFilterCount(uid: Int?, amount: Int = 1, filterType: FilterHolder.FilterType) {
         if (uid == null || amount < 1) return
 
-        val caller = uidHideCache.firstOrNull { it.first == uid }?.second
+        val caller = uidHideCache[uid]?.first
         if (caller == null) return
 
         return increaseFilterCount(caller, amount, filterType)
@@ -347,16 +348,14 @@ class HMAService(val pms: IPackageManager, val pmn: Any?) : IHMAService.Stub() {
     fun shouldHideFromUid(uid: Int, query: String?): Boolean? {
         if (query == null) return null
 
-        return uidHideCache.any { it.first == uid && it.third.contains(query) }
+        return uidHideCache[uid]?.second?.contains(query) == true
     }
 
     fun putShouldHideUidCache(uid: Int, caller: String, query: String) {
-        val findList = uidHideCache.firstOrNull { it.first == uid }
-        if (findList != null) {
-            findList.third.add(query)
-        } else {
-            uidHideCache.add(Triple(uid, caller, mutableListOf(query)))
+        val entry = uidHideCache.getOrPut(uid) {
+            caller to ConcurrentHashMap.newKeySet()
         }
+        entry.second.add(query)
     }
 
     fun shouldHide(caller: String?, query: String?): Boolean {
@@ -477,7 +476,12 @@ class HMAService(val pms: IPackageManager, val pmn: Any?) : IHMAService.Stub() {
                     return
                 }
                 config = newConfig
-                configFile.writeText(json)
+                val tmpFile = File(configFile.parentFile, "${configFile.name}.tmp")
+                tmpFile.writeText(json)
+                if (!tmpFile.renameTo(configFile)) {
+                    configFile.writeText(json)
+                    tmpFile.delete()
+                }
                 frameworkHooks.forEach(IFrameworkHook::onConfigChanged)
                 uidHideCache.clear()
 

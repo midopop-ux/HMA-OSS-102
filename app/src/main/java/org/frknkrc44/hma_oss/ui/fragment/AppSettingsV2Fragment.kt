@@ -83,10 +83,18 @@ class AppSettingsV2Fragment : Fragment(R.layout.fragment_settings) {
         }
     }
 
+    private fun saveConfigIfLive() {
+        if (!viewModel.pack.bulkConfig) {
+            saveConfig()
+        }
+    }
+
     private fun onBack() {
         if (!parentFragmentManager.popBackStackImmediate()) {
             saveConfig()
             navController.navigateUp()
+        } else {
+            saveConfigIfLive()
         }
     }
 
@@ -128,7 +136,10 @@ class AppSettingsV2Fragment : Fragment(R.layout.fragment_settings) {
         setEdge2EdgeFlags(binding.root)
     }
 
-    class AppPreferenceDataStore(private val pack: AppSettingsViewModel.Pack) : PreferenceDataStore() {
+    class AppPreferenceDataStore(
+        private val pack: AppSettingsViewModel.Pack,
+        private val onChanged: () -> Unit = {},
+    ) : PreferenceDataStore() {
 
         override fun getBoolean(key: String, defValue: Boolean): Boolean {
             return when (key) {
@@ -154,6 +165,7 @@ class AppSettingsV2Fragment : Fragment(R.layout.fragment_settings) {
                 "excludeVoldIsolation" -> pack.config.excludeVoldIsolation = value
                 else -> throw IllegalArgumentException("Invalid key: $key")
             }
+            onChanged()
         }
 
         override fun getString(key: String, defValue: String?): String {
@@ -168,6 +180,7 @@ class AppSettingsV2Fragment : Fragment(R.layout.fragment_settings) {
                 "useWhiteList" -> pack.config.useWhitelist = value == "1"
                 else -> throw IllegalArgumentException("Invalid key: $key")
             }
+            onChanged()
         }
     }
 
@@ -203,7 +216,9 @@ class AppSettingsV2Fragment : Fragment(R.layout.fragment_settings) {
 
         @SuppressLint("DiscouragedApi")
         override fun onCreatePreferences(savedInstanceState: Bundle?, rootKey: String?) {
-            preferenceManager.preferenceDataStore = AppPreferenceDataStore(pack)
+            preferenceManager.preferenceDataStore = AppPreferenceDataStore(pack) {
+                parent.saveConfigIfLive()
+            }
             setPreferencesFromResource(R.xml.app_settings_v2, rootKey)
             findPreference<Preference>("appInfo")?.let {
                 if (pack.bulkConfig) {
@@ -292,6 +307,7 @@ class AppSettingsV2Fragment : Fragment(R.layout.fragment_settings) {
                         pack.config.restrictedZygotePermissions = Constants.GID_PAIRS.values.mapIndexedNotNullTo(mutableSetOf()) { i, value ->
                             if (checked[i]) value else null
                         }.toList()
+                        parent.saveConfigIfLive()
                         Toast.makeText(requireContext(),
                             R.string.app_force_stop_warning, Toast.LENGTH_LONG).show()
                     }.setMultiChoiceItems(Constants.GID_PAIRS.keys.toTypedArray(), checked) { _, i, value ->
@@ -408,6 +424,7 @@ class AppSettingsV2Fragment : Fragment(R.layout.fragment_settings) {
                             if (checked[i]) name else null
                         }
                         updateApplyTemplates()
+                        parent.saveConfigIfLive()
                     }
 
                 if (templates.isNotEmpty()) {
@@ -443,7 +460,8 @@ class AppSettingsV2Fragment : Fragment(R.layout.fragment_settings) {
                 }
 
                 val presets = presetNames.zip(presetTranslations).toMap().toSortedMap()
-                val checked = presets.keys.map {
+                val presetKeys = presets.keys.toList()
+                val checked = presetKeys.map {
                     pack.config.applyPresets.contains(it)
                 }.toBooleanArray()
                 val presetValues = presets.values.toTypedArray()
@@ -452,10 +470,11 @@ class AppSettingsV2Fragment : Fragment(R.layout.fragment_settings) {
                     .setMultiChoiceItems(presetValues, checked) { _, i, value -> checked[i] = value }
                     .setNegativeButton(android.R.string.cancel, null)
                     .setPositiveButton(android.R.string.ok) { _, _ ->
-                        pack.config.applyPresets = presetValues.mapIndexedNotNullTo(mutableSetOf()) { i, name ->
-                            if (checked[i]) presets.filterValues { v -> v == name }.keys.first() else null
+                        pack.config.applyPresets = presetKeys.mapIndexedNotNullTo(mutableSetOf()) { i, key ->
+                            if (checked[i]) key else null
                         }
                         updateApplyPresets()
+                        parent.saveConfigIfLive()
                     }
                     .show()
                 true
@@ -475,6 +494,7 @@ class AppSettingsV2Fragment : Fragment(R.layout.fragment_settings) {
                                 if (checked[i]) name else null
                             }
                             updateApplySettingsTemplates()
+                            parent.saveConfigIfLive()
                         }
 
                     if (templates.isNotEmpty()) {
@@ -508,7 +528,8 @@ class AppSettingsV2Fragment : Fragment(R.layout.fragment_settings) {
                 }
 
                 val presets = presetNames.zip(presetTranslations).toMap().toSortedMap()
-                val checked = presets.keys.map {
+                val presetKeys = presets.keys.toList()
+                val checked = presetKeys.map {
                     pack.config.applySettingsPresets.contains(it)
                 }.toBooleanArray()
                 val presetValues = presets.values.toTypedArray()
@@ -517,10 +538,11 @@ class AppSettingsV2Fragment : Fragment(R.layout.fragment_settings) {
                     .setMultiChoiceItems(presetValues, checked) { _, i, value -> checked[i] = value }
                     .setNegativeButton(android.R.string.cancel, null)
                     .setPositiveButton(android.R.string.ok) { _, _ ->
-                        pack.config.applySettingsPresets = presetValues.mapIndexedNotNullTo(mutableSetOf()) { i, name ->
-                            if (checked[i]) presets.filterValues { v -> v == name }.keys.first() else null
+                        pack.config.applySettingsPresets = presetKeys.mapIndexedNotNullTo(mutableSetOf()) { i, key ->
+                            if (checked[i]) key else null
                         }
                         updateApplySettingsPresets()
+                        parent.saveConfigIfLive()
                     }
                     .show()
                 true
@@ -529,6 +551,7 @@ class AppSettingsV2Fragment : Fragment(R.layout.fragment_settings) {
                 parent.setFragmentResultListener("app_select") { _, bundle ->
                     pack.config.extraAppList = bundle.getStringArrayList("checked")!!.toMutableSet()
                     updateExtraAppList(pack.config.useWhitelist)
+                    parent.saveConfigIfLive()
                     parent.clearFragmentResultListener("app_select")
                 }
 
@@ -544,6 +567,7 @@ class AppSettingsV2Fragment : Fragment(R.layout.fragment_settings) {
                 parent.setFragmentResultListener("app_opposite_select") { _, bundle ->
                     pack.config.extraOppositeAppList = bundle.getStringArrayList("checked")!!.toMutableSet()
                     updateExtraOppositeAppList(pack.config.useWhitelist)
+                    parent.saveConfigIfLive()
                     parent.clearFragmentResultListener("app_opposite_select")
                 }
 

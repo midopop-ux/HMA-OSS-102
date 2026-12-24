@@ -1,9 +1,11 @@
 package org.frknkrc44.hma_oss.ui.fragment
 
+import android.content.Context
 import android.content.Intent
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.LayerDrawable
 import android.os.Bundle
+import android.os.UserManager
 import android.view.View
 import android.view.ViewGroup
 import android.widget.ImageView
@@ -32,6 +34,7 @@ import icu.nullptr.hidemyapplist.ui.util.setupToolbar
 import icu.nullptr.hidemyapplist.ui.util.showToast
 import icu.nullptr.hidemyapplist.util.PackageHelper
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -46,6 +49,7 @@ import org.frknkrc44.hma_oss.databinding.FragmentHomeBinding
  */
 class HomeFragment : Fragment(R.layout.fragment_home) {
     private val binding by viewBinding(FragmentHomeBinding::bind)
+    private var serviceWaitJob: Job? = null
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         with(binding.toolbar) {
@@ -266,14 +270,19 @@ class HomeFragment : Fragment(R.layout.fragment_home) {
         var serviceVersion = ServiceClient.serviceVersion
         loadEnabledIndicator(serviceVersion)
         if (serviceVersion > 0) {
+            serviceWaitJob?.cancel()
             PackageHelper.warmUp()
             return
         }
-        if (!ConfigManager.packageQueryWorkaround) {
+        val hasSecondaryProfiles = runCatching {
+            (hmaApp.getSystemService(Context.USER_SERVICE) as? UserManager)?.userProfiles?.size ?: 1
+        }.getOrDefault(1) > 1
+        if (!ConfigManager.packageQueryWorkaround && !hasSecondaryProfiles) {
             PackageHelper.warmUp()
         }
 
-        viewLifecycleOwner.lifecycleScope.launch {
+        serviceWaitJob?.cancel()
+        serviceWaitJob = viewLifecycleOwner.lifecycleScope.launch {
             val resolvedVersion = withContext(Dispatchers.IO) {
                 var count = 0
                 var ver = ServiceClient.serviceVersion

@@ -302,6 +302,7 @@ abstract class PmsHookTargetBase(protected val service: HMAService) : IFramework
             logD(TAG) { "@$methodName caller cache: $callingUid, target: $targetApp" }
             return
         }
+        val configGen = service.currentConfigGeneration
         val callingApps = findCallingApps(callingUid)
         val caller = callingApps?.firstOrNull { service.shouldHide(it, targetApp) }
         if (caller != null) {
@@ -309,7 +310,7 @@ abstract class PmsHookTargetBase(protected val service: HMAService) : IFramework
             applyReturnValue()
             val last = lastFilteredApp.getAndSet(caller)
             if (last != caller) logI(TAG) { "@${methodName}: query from $caller" }
-            service.putShouldHideUidCache(callingUid, caller, targetApp)
+            service.putShouldHideUidCache(callingUid, caller, targetApp, configGen)
             service.increasePMFilterCount(caller)
         }
     }

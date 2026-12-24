@@ -61,6 +61,7 @@ class StatAdapter() : RecyclerView.Adapter<StatAdapter.ViewHolder>() {
         fun bind(logItem: StatItem) {
             boundPackage = logItem.packageName
             if (logItem.refreshing) {
+                binding.icon.setImageDrawable(null)
                 binding.tag.text = logItem.packageName
             } else {
                 binding.tag.text = PackageHelper.loadAppLabel(logItem.packageName)

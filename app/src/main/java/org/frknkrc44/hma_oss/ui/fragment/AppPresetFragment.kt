@@ -62,7 +62,9 @@ class AppPresetFragment() : AppSelectFragment() {
         viewLifecycleOwner.lifecycleScope.launch {
             binding.swipeRefresh.isRefreshing = true
             adapter.updateList()
-            sortList()
+            sortPresetList()
+            applyFilter()
+            binding.swipeRefresh.isRefreshing = PackageHelper.refreshing
         }
     }
 }

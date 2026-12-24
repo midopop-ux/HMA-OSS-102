@@ -85,7 +85,10 @@ class AppSettingsV2Fragment : Fragment(R.layout.fragment_settings) {
 
     private fun saveConfigIfLive() {
         if (!viewModel.pack.bulkConfig) {
-            saveConfig()
+            ConfigManager.setAppConfigAsync(
+                viewModel.pack.app,
+                if (viewModel.pack.enabled) viewModel.pack.config else null,
+            )
         }
     }
 

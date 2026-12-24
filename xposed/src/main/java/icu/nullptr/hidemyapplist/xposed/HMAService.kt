@@ -59,6 +59,7 @@ import java.io.FileInputStream
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.concurrent.thread
 
 class HMAService(val pms: IPackageManager, val pmn: Any?) : IHMAService.Stub() {
@@ -86,6 +87,10 @@ class HMAService(val pms: IPackageManager, val pmn: Any?) : IHMAService.Stub() {
     val executor: ExecutorService = Executors.newSingleThreadExecutor()
     private val uidHideCache = ConcurrentHashMap<Int, Pair<String, MutableSet<String>>>()
     private val cachedAppSignatures: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    private val configGeneration = AtomicLong(0L)
+
+    val currentConfigGeneration: Long
+        get() = configGeneration.get()
 
     @Volatile
     var config = JsonConfig().apply { detailLog = true }
@@ -351,11 +356,20 @@ class HMAService(val pms: IPackageManager, val pmn: Any?) : IHMAService.Stub() {
         return uidHideCache[uid]?.second?.contains(query) == true
     }
 
-    fun putShouldHideUidCache(uid: Int, caller: String, query: String) {
+    fun putShouldHideUidCache(
+        uid: Int,
+        caller: String,
+        query: String,
+        expectedConfigGen: Long = configGeneration.get(),
+    ) {
+        if (expectedConfigGen != configGeneration.get()) return
         val entry = uidHideCache.getOrPut(uid) {
             caller to ConcurrentHashMap.newKeySet()
         }
         entry.second.add(query)
+        if (expectedConfigGen != configGeneration.get()) {
+            uidHideCache.remove(uid, entry)
+        }
     }
 
     fun shouldHide(caller: String?, query: String?): Boolean {
@@ -476,6 +490,8 @@ class HMAService(val pms: IPackageManager, val pmn: Any?) : IHMAService.Stub() {
                     return
                 }
                 config = newConfig
+                configGeneration.incrementAndGet()
+                uidHideCache.clear()
                 val tmpFile = File(configFile.parentFile, "${configFile.name}.tmp")
                 tmpFile.writeText(json)
                 if (!tmpFile.renameTo(configFile)) {

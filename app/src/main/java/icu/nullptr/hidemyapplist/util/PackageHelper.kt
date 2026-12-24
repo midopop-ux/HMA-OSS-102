@@ -33,6 +33,8 @@ import org.frknkrc44.hma_oss.BuildConfig
 import org.frknkrc44.hma_oss.R
 import java.text.Collator
 import java.util.Locale
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
@@ -41,22 +43,36 @@ object PackageHelper {
     const val TAG = "PackageHelper"
 
     private val workerCount = Runtime.getRuntime().availableProcessors().coerceIn(2, 6)
-    private val iconWorkerCount = workerCount.coerceAtMost(4)
+    private val preloadWorkerCount = workerCount.coerceAtMost(2)
+    private val iconPoolSize = 4
 
-    private val iconExecutor by lazy {
+    private val visibleIconExecutor by lazy {
         val threadId = AtomicInteger(1)
-        Executors.newFixedThreadPool(iconWorkerCount) { runnable ->
-            Thread(runnable, "HMA-IconLoader-${threadId.getAndIncrement()}").apply {
+        Executors.newFixedThreadPool(2) { runnable ->
+            Thread(runnable, "HMA-VisibleIcon-${threadId.getAndIncrement()}").apply {
                 isDaemon = true
-                priority = Thread.NORM_PRIORITY - 1
+                priority = Thread.NORM_PRIORITY
             }
         }
     }
 
-    private val iconLoaders: ThreadLocal<AppIconLoader> = ThreadLocal.withInitial {
-        val iconSize = hmaApp.resources.getDimensionPixelSize(R.dimen.app_icon_size)
-        AppIconLoader(iconSize, false, hmaApp)
+    private val preloadIconExecutor by lazy {
+        val threadId = AtomicInteger(1)
+        Executors.newFixedThreadPool(preloadWorkerCount) { runnable ->
+            Thread(runnable, "HMA-PreloadIcon-${threadId.getAndIncrement()}").apply {
+                isDaemon = true
+                priority = Thread.NORM_PRIORITY - 2
+            }
+        }
     }
+
+    private val iconLoaderPool = ArrayBlockingQueue<AppIconLoader>(iconPoolSize)
+
+    private fun borrowIconLoader(): AppIconLoader =
+        iconLoaderPool.poll() ?: run {
+            val iconSize = hmaApp.resources.getDimensionPixelSize(R.dimen.app_icon_size)
+            AppIconLoader(iconSize, false, hmaApp)
+        }
 
     private class LocaleCollator(val locale: Locale, val collator: Collator)
 
@@ -120,6 +136,7 @@ object PackageHelper {
     @Volatile
     private var cachedMap: Map<String, PackageCache> = emptyMap()
     private val refreshGeneration = AtomicLong(0L)
+    private val pendingFinishCallbacks = ConcurrentLinkedQueue<(Throwable?) -> Unit>()
     val appList = MutableSharedFlow<List<String>>(replay = 1)
 
     val isRefreshing = MutableSharedFlow<Boolean>(replay = 1)
@@ -143,31 +160,47 @@ object PackageHelper {
     fun invalidateCache(
         onFinished: ((Throwable?) -> Unit)? = null
     ) {
+        if (onFinished != null) {
+            pendingFinishCallbacks.add(onFinished)
+        }
         val gen = refreshGeneration.incrementAndGet()
         hmaApp.globalScope.launch(Dispatchers.IO) {
-            if (gen == refreshGeneration.get()) {
-                isRefreshing.emit(true)
-            }
+            var failure: Throwable? = null
+            try {
+                if (gen == refreshGeneration.get()) {
+                    isRefreshing.emit(true)
+                }
 
-            val pm = hmaApp.packageManager
-            val um = hmaApp.getSystemService(Context.USER_SERVICE) as UserManager
-            val profiles = um.userProfiles
-            val locale = Locale.getDefault()
-            val useWorkaround = ConfigManager.packageQueryWorkaround
+                val pm = hmaApp.packageManager
+                val um = hmaApp.getSystemService(Context.USER_SERVICE) as UserManager
+                val profiles = um.userProfiles
+                val locale = Locale.getDefault()
+                val useWorkaround = ConfigManager.packageQueryWorkaround
 
-            val cache = loadPackageMetadataParallel(pm, profiles, locale, useWorkaround)
+                val cache = loadPackageMetadataParallel(pm, profiles, locale, useWorkaround)
 
-            if (gen == refreshGeneration.get()) {
-                cachedMap = cache
-                packageCache.emit(cache)
-                appList.emit(cache.keys.toList())
-                isRefreshing.emit(false)
-                preloadIconsInBackground(cache, gen)
+                if (gen == refreshGeneration.get()) {
+                    cachedMap = cache
+                    packageCache.emit(cache)
+                    appList.emit(cache.keys.toList())
+                    preloadIconsInBackground(cache, gen)
+                }
+            } catch (t: Throwable) {
+                failure = t
+                ServiceClient.log(Log.ERROR, TAG, t.stackTraceToString())
+            } finally {
+                if (gen == refreshGeneration.get()) {
+                    isRefreshing.emit(false)
+                    drainFinishCallbacks(failure)
+                }
             }
-        }.apply {
-            if (onFinished != null) {
-                invokeOnCompletion(onFinished)
-            }
+        }
+    }
+
+    private fun drainFinishCallbacks(failure: Throwable?) {
+        while (true) {
+            val cb = pendingFinishCallbacks.poll() ?: break
+            cb(failure)
         }
     }
 
@@ -256,8 +289,8 @@ object PackageHelper {
     private fun preloadIconsInBackground(cache: Map<String, PackageCache>, gen: Long) {
         val entries = cache.values.toList()
         if (entries.isEmpty()) return
-        for (chunk in splitIntoChunks(entries, iconWorkerCount)) {
-            iconExecutor.execute {
+        for (chunk in splitIntoChunks(entries, preloadWorkerCount)) {
+            preloadIconExecutor.execute {
                 for (entry in chunk) {
                     if (cachedMap !== cache || gen != refreshGeneration.get()) return@execute
                     if (entry.icon != null) continue
@@ -269,6 +302,7 @@ object PackageHelper {
     }
 
     suspend fun sortList(firstComparator: Comparator<String>) {
+        val gen = refreshGeneration.get()
         val sourceList = appList.first()
         val sorted = withContext(Dispatchers.Default) {
             var comparator = when (PrefManager.appFilter_sortMethod) {
@@ -280,7 +314,9 @@ object PackageHelper {
             if (PrefManager.appFilter_reverseOrder) comparator = comparator.reversed()
             sourceList.sortedWith(firstComparator.then(comparator))
         }
-        appList.emit(sorted)
+        if (gen == refreshGeneration.get()) {
+            appList.emit(sorted)
+        }
     }
 
     private suspend fun getCacheNoThrow() = try {
@@ -319,8 +355,8 @@ object PackageHelper {
             onLoaded(existingIcon)
             return
         }
-        iconExecutor.execute {
-            val entry = existingEntry ?: getCacheSnapshot()[packageName]
+        visibleIconExecutor.execute {
+            val entry = existingEntry ?: cachedMap[packageName]
             val drawable = entry?.let {
                 it.icon ?: it.info.applicationInfo?.let { appInfo ->
                     loadAppIconFromAppInfo(appInfo).also { loaded -> it.icon = loaded }
@@ -350,8 +386,12 @@ object PackageHelper {
             }
         } else {
             try {
-                val loader = iconLoaders.get() ?: hmaApp.appIconLoader
-                loader.loadIcon(appInfo).toDrawable(hmaApp.resources)
+                val loader = borrowIconLoader()
+                try {
+                    loader.loadIcon(appInfo).toDrawable(hmaApp.resources)
+                } finally {
+                    iconLoaderPool.offer(loader)
+                }
             } catch (e: Throwable) {
                 ServiceClient.log(Log.ERROR, TAG, e.stackTraceToString())
 

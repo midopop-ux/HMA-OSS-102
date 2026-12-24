@@ -12,6 +12,8 @@ import icu.nullptr.hidemyapplist.util.PackageHelper
 import org.frknkrc44.hma_oss.R
 import org.frknkrc44.hma_oss.common.BuildConfig
 import java.io.File
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicLong
 
 object ConfigManager {
     /**
@@ -37,6 +39,12 @@ object ConfigManager {
 
     private const val TAG = "ConfigManager"
     private val saveLock = Any()
+    private val saveGeneration = AtomicLong(0L)
+    private val saveExecutor = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "HMA-ConfigSaver").apply {
+            isDaemon = true
+        }
+    }
     private lateinit var config: JsonConfig
     val configFile = File("${hmaApp.filesDir.absolutePath}/config.json")
 
@@ -68,20 +76,37 @@ object ConfigManager {
     }
 
     fun saveConfig() {
+        saveGeneration.incrementAndGet()
         synchronized(saveLock) {
             val text = config.toString()
-            writeConfigFileAtomically(text)
+            persistConfigText(text)
+        }
+    }
 
-            try {
-                ServiceClient.writeConfig(text)
-            } catch (_: Throwable) {
-                runCatching {
-                    ParcelFileDescriptor.open(configFile, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
-                        ServiceClient.writeFD(Constants.PARCEL_TYPE_CONFIG, pfd)
-                    }
-                }.onFailure { e ->
-                    Log.w(TAG, "Failed to sync config to service via FD", e)
+    fun saveConfigAsync() {
+        val text = synchronized(saveLock) { config.toString() }
+        val gen = saveGeneration.incrementAndGet()
+        saveExecutor.execute {
+            if (gen != saveGeneration.get()) return@execute
+            synchronized(saveLock) {
+                if (gen != saveGeneration.get()) return@synchronized
+                persistConfigText(text)
+            }
+        }
+    }
+
+    private fun persistConfigText(text: String) {
+        writeConfigFileAtomically(text)
+
+        try {
+            ServiceClient.writeConfig(text)
+        } catch (_: Throwable) {
+            runCatching {
+                ParcelFileDescriptor.open(configFile, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
+                    ServiceClient.writeFD(Constants.PARCEL_TYPE_CONFIG, pfd)
                 }
+            }.onFailure { e ->
+                Log.w(TAG, "Failed to sync config to service via FD", e)
             }
         }
     }
@@ -280,9 +305,19 @@ object ConfigManager {
     }
 
     fun setAppConfig(packageName: String, appConfig: JsonConfig.AppConfig?) {
-        if (appConfig == null) config.scope.remove(packageName)
-        else config.scope[packageName] = appConfig
+        synchronized(saveLock) {
+            if (appConfig == null) config.scope.remove(packageName)
+            else config.scope[packageName] = appConfig
+        }
         saveConfig()
+    }
+
+    fun setAppConfigAsync(packageName: String, appConfig: JsonConfig.AppConfig?) {
+        synchronized(saveLock) {
+            if (appConfig == null) config.scope.remove(packageName)
+            else config.scope[packageName] = appConfig
+        }
+        saveConfigAsync()
     }
 
     fun clearUninstalledAppConfigs(inConfig: JsonConfig = config, onFinish: (success: Boolean) -> Unit) {
